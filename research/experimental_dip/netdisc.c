@@ -27,7 +27,7 @@ OBSERVED void nd_emit(unsigned event, u32 a, u32 b)
     r = &nd_trace[nd.seq];
     r->seq = nd.seq + 1;
     r->instance = nd.arm.instance;
-    memcpy(r->tag, nd.arm.request, 8);
+    memcpy(r->tag, nd.arm.request, sizeof(r->tag));
     r->tick = nd.tick;
     r->event = event;
     r->phase = nd.phase;
@@ -165,7 +165,7 @@ static OBSERVED s32 admit_arm(ioctl *c, s32 fd)
     struct nd_arm snapshot;
     struct nd_inputs inputs;
     const struct nd_arm *a = &snapshot;
-    u32 receipt[8];
+    uint32_t receipt[8];
     static const u32 zeros[6] = {0};
     if (nd_take(&arm_claim))
         return -1;
