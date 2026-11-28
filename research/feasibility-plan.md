@@ -47,13 +47,24 @@ Modified static RAM fit and runtime feasibility remain open.
 The [separate IOS service placement study](separate-ios-service-placement.md)
 identifies an MLOAD-started worker as a candidate for R0-02/03/05/06.
 Exclusive memory, caller permissions and bounded handback remain open.
-[ADR 0006](../docs/decisions/0006-dip-adapter-sizing-link.md) selects a PC-only
-measurement of the complete DIP adapter shared by all three placement candidates.
-Implementation follows independent review and merge of the record. Compiling
-either input requires separate owner approval for the exact reviewed merged SHA.
-Adapter fit and worker placement remain open. R0 remains open and the hardware
-recovery gate remains closed. Upstream build scripts remain outside R0 except
-for the measurements scoped by ADRs 0003, 0005 and 0006.
+
+**Experimentally verified (R0-03, 28 November 2026).** The first owner-approved
+ADR 0006 link reproduced the stock control. The complete DIP adapter shared
+by the placement candidates attempted to occupy 16,400 executable bytes and
+overflowed by 8,208. Its attempted span exceeded the direct probe's by 4,272
+bytes. Both complete diagnostics therefore stop at the stock executable limit.
+The failed adapter link leaves static RAM fit and retained paths unverified.
+[ADR 0006](../docs/decisions/0006-dip-adapter-sizing-link.md) · [Experimental adapter sizing results](experimental-adapter-sizing-results.md)
+
+**Recommended next research task.** Reconsider the DIP integration boundary
+before implementing a worker. Compare a minimal backing-store IPC shim,
+diagnostic checks that could run outside DIP, alternative executable placement
+supported by source evidence, and integration with an existing storage service.
+Preserve runtime ownership and handback requirements in that comparison.
+Architecture selection and further implementation require a separate decision.
+MLOAD placement remains unvalidated. R0 remains open and the hardware recovery
+gate remains closed. Upstream build scripts remain outside R0 except for the
+measurements scoped by ADRs 0003, 0005 and 0006.
 
 ### Exit criteria
 

@@ -1,9 +1,12 @@
 # Experimental DIP adapter sizing
 
-This configuration measures the DIP caller for the separate-service experiment.
-The deliverable is source for independent review. The historical stock control
-left 1,484 executable bytes and 15,232 static RAM bytes available. Adapter
-occupancy and runtime stack margin await a separately approved link.
+**Experimentally verified on PC, 28 November 2026.** The first owner-approved
+link of the complete DIP caller reproduced the stock control's 1,484 bytes of
+executable headroom. All four adapter objects built. The adapter attempted to
+occupy 16,400 bytes in the 8,192-byte executable region, an 8,208-byte overflow.
+The partial map placed 250,176 bytes in RAM. The failed link produced no
+modified original ELF, leaving final RAM fit, retained paths and stack margin
+open. [Adapter sizing results and comparison](../experimental-adapter-sizing-results.md) ·
 [Accepted ADR 0006](../../docs/decisions/0006-dip-adapter-sizing-link.md) ·
 [Matched control and direct probe result](../experimental-dip-sizing-results.md)
 
@@ -201,7 +204,7 @@ margin remain open. Each operation uses the same submission, inspection and
 retirement path. The adapter retains fixed buffers and stock memory functions
 and has no heap, network client or formatting path.
 
-## PC checks and future hosted sizing
+## PC checks and hosted sizing procedure
 
 Run the native and synthetic sizing checks with the host compiler and Python.
 
@@ -227,7 +230,8 @@ host lacking 32-bit libc headers. [Native fixture](../../tests/native_adapter/fi
 **Owner execution boundary.** The dedicated workflow accepts manual dispatch
 only on the reviewed merged develop SHA. Both actor identities, repository
 and owner, event, workflow path/ref/SHA, checkout HEAD, approved SHA and
-first attempt must match. The future runner is ephemeral Ubuntu 24.04.
+first attempt must match. Each execution requires fresh owner approval and
+uses an ephemeral Ubuntu 24.04 runner.
 The approved job invokes `make experimental-adapter-sizing` unprivileged.
 [Workflow](../../.github/workflows/experimental-adapter.yml) · [Input pins and evidence policy](../../scripts/experimental_adapter.py)
 
@@ -254,7 +258,7 @@ outer hook. The inspector checks all nine selected static allocations for
 size, BSS placement, alignment and overlap. Unresolved branches, compiler
 inlining, indirect calls and call depth need independent review. A symbol
 or branch witness alone leaves semantic acceptance open. The first run
-is sizing-only. Raw maps, instructions, literal contents, binaries and
+covered sizing only. Raw maps, instructions, literal contents, binaries and
 unrestricted logs stay in disposable scratch. The collector checks literal,
 dependency and gap extents, stage-specific input identities, the matched
 control, artifact inventories and the records supporting the outcome. Any
@@ -265,7 +269,8 @@ extents. Once all reports have been corroborated, it can also retain the
 affirmative rows written before interruption, even if the outcome and workflow
 footer are still absent.
 
-Independent reviewers must trace both predicates through linked instructions:
+Retained-path acceptance would require a linked original ELF and independent
+review of both predicates through its instructions.
 
 1. Follow the original open record, including fd zero, through the generation,
    session, close eligibility and pre-issue guarantee checks. Identify the
@@ -307,7 +312,7 @@ archive stays external. [DIP tree][dip] · [cios-lib tree][lib] · [GPL terms](.
 | `source/dip-plugin/Makefile`, `link.ld` | Neither has a standalone notice. The directory includes the GPLv3 text. The diff reproduces zero Makefile context and adds an original object-list line. The linker script stays solely in the pinned input. |
 | `source/cios-lib/types.h`, `ipc.h`, `ios.h`, `isfs.h`, `mem.h`, `tools.h`, `syscalls.h`, `syscalls.s` | Each states GPL-2.0-or-later, allowing GPLv3. The adapter uses the declarations, full IPC record, ARM traps and cache interfaces in scratch. The diff reproduces none of their bodies. |
 | `source/cios-lib/libc.c` | Stock memory functions with no file-level notice. Referenced through standard declarations. The upstream source and linked bytes stay in scratch. |
-| `source/cios-lib/libwbfs/libwbfs.c`, `wiidisc.c`, `rijndael.c` | The first two specify GPLv2 and the third has conditional terms. Stock archive construction includes them. The direct result's historical map excluded these members. Actual adapter retention is a future measurement. |
+| `source/cios-lib/libwbfs/libwbfs.c`, `wiidisc.c`, `rijndael.c` | The first two specify GPLv2 and the third has conditional terms. Stock archive construction includes them. The direct result's historical map excluded these members. The failed adapter link leaves final retention unresolved. |
 | `stripios_src/main.cpp` | GPL-2.0-or-later. The host tool participates only in the existing disposable recipe. |
 
 The publishable change consists of the original additions, the narrow
