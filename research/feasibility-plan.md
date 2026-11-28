@@ -104,12 +104,20 @@ this one-game restriction, compatible reloads, experimental allocation and
 execution approval. Exercise both real dispatchers in a small PC fixture, then
 measure the complete selection, checked offset arithmetic, geometry, signed
 status, close and refusal paths against the 1,484-byte executable budget.
-PC implementation requires ADR merge and a separately authorised task. Compiling either matched ARM input needs a fresh owner-approved dispatch
+Compiling either matched ARM input needs a fresh owner-approved dispatch
 for the exact reviewed merged implementation SHA. Stock-DIP configuration
 remains an unresolved alternative.
 [Accepted selector sizing decision](../docs/decisions/0007-minimal-dip-selector-sizing-link.md) ·
 [Experiment and acceptance criteria](minimal-dip-selector-assessment.md#footprint-and-proposed-acceptance-criteria) ·
 [Stock-DIP alternative](wbfs-provider-selection-study.md#decision-and-next-evidence)
+
+**Accepted ADR 0008 (R0-03/06).** GX supplies its local FRAG list by indirect
+address. The selector must reject structural errors before forwarding or closing
+a route. For valid local initialisation the caller supplies coherent, readable
+list storage through the synchronous copy. Every virtual state refuses FRAG
+before list access, close or forwarding. Resuming PC implementation requires
+independent review and merge of the amendment followed by separate
+implementation authorisation. [Legacy FRAG caller contract](../docs/decisions/0008-legacy-frag-caller-contract.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC

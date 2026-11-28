@@ -16,6 +16,7 @@ Acceptance records an explicit owner decision, not an agent's confidence.
 | [0005](0005-experimental-dip-sizing-link.md) | Accepted | PC-only sizing of one complete experimental direct-DIP TCP probe |
 | [0006](0006-dip-adapter-sizing-link.md) | Accepted | PC-only sizing of the DIP adapter common to the separate-service candidates |
 | [0007](0007-minimal-dip-selector-sizing-link.md) | Accepted | PC-only sizing of a minimal explicit WBFS device selector in DIP |
+| [0008](0008-legacy-frag-caller-contract.md) | Accepted | Local FRAG indirect-buffer contract for the ADR 0007 selector |
 
 Technical architecture is still proposed. Create a new ADR when the feasibility
 research can support a concrete decision.
