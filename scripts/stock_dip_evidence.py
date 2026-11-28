@@ -35,7 +35,7 @@ def collect(runner_temp):
                 data = path.read_bytes()
                 plain_text(data)
         except ERRORS as exc:
-            rejected.append(f"Excluded {path.name}: {exc}")
+            rejected.append(f"Excluded {path.name} ({type(exc).__name__})")
             continue
         (destination / path.name).write_bytes(data)
     return rejected

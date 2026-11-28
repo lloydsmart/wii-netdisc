@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
-          ref: ${{ inputs.approved_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify checkout
@@ -81,7 +81,7 @@ jobs:
         run: |
           D2X_REPO="$RUNNER_TEMP/stock-inputs/d2x" R32_ARCHIVE="$RUNNER_TEMP/stock-inputs/r32.tar.gz" \
             WORK_DIR="$RUNNER_TEMP/stock-dip" make stock-dip-baseline \
-            2>&1 | tee "$RUNNER_TEMP/stock-inputs/measurement.txt"
+            >"$RUNNER_TEMP/stock-inputs/measurement.txt" 2>&1
 
       - name: Select validated text evidence
         id: collect

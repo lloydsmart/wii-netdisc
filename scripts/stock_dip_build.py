@@ -146,8 +146,11 @@ def inspect(root, evidence, env):
             validated_map = measure(original, linker_map, report)
             (evidence / f"{root.name}.map").write_bytes(validated_map)
         except ERRORS as exc:
-            print(f"Footprint validation failed: {exc}", file=report)
-            errors.append(str(exc))
+            # Parser errors can quote bytes from a rejected map or ELF.
+            (root.parent / f"{root.name}-footprint-error.txt").write_text(f"{exc}\n")
+            message = f"Footprint validation failed ({type(exc).__name__})"
+            print(message, file=report)
+            errors.append(message)
     # Keep independent listings for diagnosis even when the map check fails.
     try:
         prefix = Path(env["DEVKITARM"]) / "bin/arm-eabi-"

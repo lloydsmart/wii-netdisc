@@ -470,34 +470,56 @@ Linker script and memory map
 
 
 class ApprovalTests(unittest.TestCase):
-    workflow = (build.stock.ROOT / ".github/workflows/experimental-dip.yml").read_text()
-    gate = textwrap.dedent(workflow.split("        run: |\n", 1)[1].split("\n\n", 1)[0])
-    sha = "a"*40
+    workflows = ("experimental-dip", "experimental-adapter", "stock-dip")
 
-    def approved(self):
-        return dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY="lloydsmart/wii-netdisc",
-                    GITHUB_REPOSITORY_OWNER="lloydsmart", GITHUB_ACTOR="lloydsmart",
-                    GITHUB_TRIGGERING_ACTOR="lloydsmart", GITHUB_RUN_ATTEMPT="1",
-                    GITHUB_REF="refs/heads/develop", APPROVED_SHA=self.sha, GITHUB_SHA=self.sha,
-                    GITHUB_WORKFLOW_SHA=self.sha, GITHUB_WORKFLOW_REF=(
-                        "lloydsmart/wii-netdisc/.github/workflows/experimental-dip.yml@refs/heads/develop"))
+    def admission_steps(self, name):
+        source = (build.stock.ROOT / f".github/workflows/{name}.yml").read_text()
+        events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual([s.strip() for s in events.splitlines() if s.strip() and not s.startswith("    ")],
+                         ["workflow_dispatch:"])
+        return source.split("\n      - ")[1:4]
 
     def test_actual_first_step_rejects_each_mismatch(self):
-        env = self.approved()
-        def run(values):
-            return subprocess.run(["bash", "-eu", "-c", self.gate], env=values,
-                                  capture_output=True).returncode
-        self.assertEqual(run(env), 0)
-        for key in env:
-            with self.subTest(field=key):
-                self.assertNotEqual(run(env | {key: "wrong"}), 0)
-        self.assertNotIn("pull_request:", self.workflow)
-        self.assertNotIn("push:", self.workflow)
+        repo = "lloydsmart/wii-netdisc"
+        ref = "refs/heads/develop"
+        sha = "a" * 40
+        for name in self.workflows:
+            with self.subTest(workflow=name):
+                workflow_path = f"{repo}/.github/workflows/{name}.yml"
+                gate, _, _ = self.admission_steps(name)
+                self.assertIn("          APPROVED_SHA: ${{ inputs.approved_sha }}", gate.splitlines())
+                script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
+                env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY=repo,
+                           GITHUB_ACTOR="lloydsmart", GITHUB_TRIGGERING_ACTOR="lloydsmart",
+                           GITHUB_RUN_ATTEMPT="1", GITHUB_REF=ref, APPROVED_SHA=sha, GITHUB_SHA=sha,
+                           GITHUB_WORKFLOW_SHA=sha, GITHUB_WORKFLOW_REF=f"{workflow_path}@{ref}")
+                if name != "stock-dip":  # Stock binds the owner in the full repository name.
+                    env["GITHUB_REPOSITORY_OWNER"] = "lloydsmart"
 
-    def test_actual_checkout_gate_checks_head(self):
-        command = self.workflow.split("run: test ", 1)[1].splitlines()[0]
+                other_ref = "refs/heads/main"
+                other_sha = "b" * 40
+                mismatches = dict.fromkeys(env, "other")
+                mismatches.update(APPROVED_SHA=other_sha, GITHUB_SHA=other_sha, GITHUB_WORKFLOW_SHA=other_sha,
+                                  GITHUB_EVENT_NAME="pull_request", GITHUB_RUN_ATTEMPT="2")
+                changes = [{key: value} for key, value in mismatches.items()]
+                changes.append(dict(GITHUB_REF=other_ref, GITHUB_WORKFLOW_REF=f"{workflow_path}@{other_ref}"))
+                changes.append(dict(APPROVED_SHA="develop", GITHUB_SHA="develop", GITHUB_WORKFLOW_SHA="develop"))
+                for change in [{}, *changes]:
+                    with self.subTest(change=change):
+                        result = subprocess.run(["bash", "-ec", script], env=env | change, capture_output=True)
+                        self.assertEqual(result.returncode == 0, not change)
+
+    def test_event_sha_checkout_then_independent_head_check(self):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=build.stock.ROOT, text=True).strip()
-        for sha, expected in ((head, 0), ("0"*40, 1)):
-            rc = subprocess.run(["bash", "-ec", "test " + command], cwd=build.stock.ROOT,
-                                env={"APPROVED_SHA": sha}).returncode
-            self.assertEqual(rc, expected)
+        for name in self.workflows:
+            with self.subTest(workflow=name):
+                _, checkout, verify = self.admission_steps(name)
+                self.assertRegex(checkout, r"^uses: actions/checkout@[0-9a-f]{40}\b")
+                self.assertIn("          ref: ${{ github.sha }}", checkout.splitlines())
+                self.assertIn("          persist-credentials: false", checkout.splitlines())
+                self.assertIn("          APPROVED_SHA: ${{ inputs.approved_sha }}", verify.splitlines())
+                command = verify.split("        run: ", 1)[1].strip()
+                for sha, expected in ((head, 0), ("0" * 40, 1)):
+                    result = subprocess.run(["bash", "-ec", command], cwd=build.stock.ROOT,
+                                            env={"APPROVED_SHA": sha})
+                    self.assertEqual(result.returncode, expected)
