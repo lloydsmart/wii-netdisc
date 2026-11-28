@@ -31,9 +31,11 @@ fixtures and its sizing workflow. Compiling either the stock control or the
 adapter requires a fresh owner-approved dispatch for the exact reviewed merged
 implementation SHA. Worker, MLOAD bootstrap and GX observer work remain outside scope.
 
-[ADR 0007](docs/decisions/0007-minimal-dip-selector-sizing-link.md) is accepted.
-After it merges, a separately authorised PC-only task may implement its three-file DIP selector patch, focused native fixture
-and sizing workflow. Compiling either matched ARM input requires fresh owner
+[ADR 0008](docs/decisions/0008-legacy-frag-caller-contract.md) amends the local
+FRAG caller contract for the [ADR 0007 selector](docs/decisions/0007-minimal-dip-selector-sizing-link.md).
+Resuming the three-file PC-only selector patch, native fixture and sizing
+workflow requires independent review and merge of ADR 0008 followed by
+separate implementation authorisation. Compiling either matched ARM input requires fresh owner
 approval and manual dispatch for the exact reviewed merged implementation SHA.
 Provider, launcher, recovery and hardware work remain outside that scope.
 
