@@ -11,8 +11,8 @@ from .dip_footprint import EXPECTED_REGION, REGIONS, plain_text
 
 PINS = {
     "integration.patch": "3bd1e135d775d7e71d781bbee180369e05d50a11e2b6ba799cd6c28e70e5aa81",
-    "netdisc.c": "94d2591c1a069c042f10122cf3588a978df906678bb35db79a5d39e50763d80b",
-    "netdisc.h": "97ffc741725856aab42a6a6b8d9019376422c0bb64478b3447eff1afad4e8afc",
+    "netdisc.c": "4443668473dae6776c375a75a0d5ee02c598daa3b8907737ead8c71f76688c2c",
+    "netdisc.h": "c71d22fccd1ca94b8e6b9e4544a4bde88e092679efb46370e0be748c3ed591f7",
     "netdisc_gate.s": "02b7254907f5b3cf42dae580e98d3831c71b20818d6c3f1c22ff5aa7e16e20b4",
     "netdisc_net.c": "51beaa4e702fae35aed06b45db3f0dffa6a7a718b70221d0199a34374d8cee54",
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Linux i386 process, one fresh BSS per scenario, no hardware or target traps. */
 #include <stdarg.h>
+#include "fixture.h"
 #include "netdisc.c"
 #include "netdisc_net.c"
 
@@ -13,6 +14,7 @@ static int failed(const char *expr, u32 size)
 }
 static struct nd_arm input LINE;
 static u32 read_packet[24] LINE, output[8] LINE, ordinary_output[8] LINE;
+ASSERT_SIZE(read_reservation_extent, sizeof(read_packet) == 96);
 /* One isolated native page lets the kernel catch even an ordinary load from foreign input. */
 static u32 other[1024] __attribute__((aligned(4096)));
 static u8 main_read[sizeof(read_packet)], main_other[sizeof(other)];
@@ -229,6 +231,9 @@ int run(int mode)
         return 0;
     }
     CHECK(nd_hook(&arm, 0) == 1 && input_syncs == 1);
+    CHECK(!memcmp(output, input.request, 8) && !memcmp(nd_trace[0].tag, input.request, 8));
+    CHECK(output[2] == input.instance && output[3] == input.slot && output[4] == input.dip_build
+          && output[5] == input.gx_build && output[6] == input.fd && output[7] == (u32)output);
     nd_reader.word[0] = 1; nd_reader.word[1] = ND_INSTANCE; nd_reader.word[4] = 55;
     memcpy((void *)&nd_reader.word[2], input.request, 8);
     if (mode == 'X') {
@@ -255,7 +260,7 @@ int run(int mode)
         ioctl foreign = {ND_READ, other + 4, 32, bound ? output : ordinary_output, 32};
         if (mode == 'f' || mode == 'q') {
             foreign.inbuf = other + 8;
-            memcpy(foreign.inbuf, read_packet, 32); /* Aligned and byte-identical to the real read. */
+            memcpy(foreign.inbuf, read_packet, read.inlen); /* Exactly one read in the foreign page. */
             nd_input_provision.read.base = (u32)other; /* Cannot redirect the latched binding. */
             nd_input_provision.read.end = (u32)other + sizeof(other);
         }
@@ -312,7 +317,7 @@ int run(int mode)
     }
     if (mode == 'b') {
         read.inbuf = read_packet + 16; /* Last whole line ends exactly at the exclusive limit. */
-        memcpy(read.inbuf, read_packet, 32);
+        memcpy(read.inbuf, read_packet, read.inlen);
     }
     if (mode == 'D') {
         CHECK(nd_hook(&arm, 0) == -1 && !nd.failed && !nd.frozen);

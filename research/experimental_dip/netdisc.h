@@ -2,6 +2,7 @@
 #ifndef NETDISC_H
 #define NETDISC_H
 
+#include <stdint.h>
 #include "plugin.h"
 
 #define ND_ARM 0xf7
@@ -45,9 +46,9 @@ enum nd_failure {
 };
 
 struct nd_record {
-    u32 seq, instance, tag[2], tick;
-    u8 event, phase, operation, attempt;
-    u32 a, b;
+    uint32_t seq, instance, tag[2], tick;
+    uint8_t event, phase, operation, attempt;
+    uint32_t a, b;
 };
 
 struct nd_run {
