@@ -87,7 +87,7 @@ stock close discards its result. Stock READID inspects its output after a
 positive read status, so an unexpected positive failure can expose stale magic.
 [Minimal DIP selector assessment](minimal-dip-selector-assessment.md)
 
-**Recommended next experiment (R0-03/06, subject to owner review).** Keep the
+**Accepted ADR 0007 (R0-03/06).** Keep the
 selector within `wbfs.c`, `wbfs.h` and `plugin.c`. At successful virtual bind,
 clear both offsets and set the disc type to unknown before admitting reads.
 WFS OPEN requires zero. Only a committed virtual selection returns 1 directly
@@ -99,12 +99,15 @@ IOS57 remains unverified.
 Make failed virtual acquisition, ambiguous ownership and refused virtual
 restore terminal for the current IOS instance. A close result, later setter or
 reset cannot establish retirement. The provider must isolate old work, and the
-launcher must independently establish a trusted fresh start. Owner review covers
+launcher must independently establish a trusted fresh start. The decision covers
 this one-game restriction, compatible reloads, experimental allocation and
 execution approval. Exercise both real dispatchers in a small PC fixture, then
-measure the complete validated selection, geometry, signed status, close and
-refusal paths in a separately approved matched link against the 1,484-byte
-executable budget. Stock-DIP configuration remains an unresolved alternative.
+measure the complete selection, checked offset arithmetic, geometry, signed
+status, close and refusal paths against the 1,484-byte executable budget.
+PC implementation requires ADR merge and a separately authorised task. Compiling either matched ARM input needs a fresh owner-approved dispatch
+for the exact reviewed merged implementation SHA. Stock-DIP configuration
+remains an unresolved alternative.
+[Accepted selector sizing decision](../docs/decisions/0007-minimal-dip-selector-sizing-link.md) ·
 [Experiment and acceptance criteria](minimal-dip-selector-assessment.md#footprint-and-proposed-acceptance-criteria) ·
 [Stock-DIP alternative](wbfs-provider-selection-study.md#decision-and-next-evidence)
 
