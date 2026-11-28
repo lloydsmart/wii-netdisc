@@ -181,10 +181,12 @@ For each separately authorised execution, the owner reviews the exact current
 Select **Run workflow** on `develop` and enter that commit's full lowercase
 40-digit SHA in `approved_sha`. The job checks the repository, owner, event,
 branch, first attempt, workflow path, workflow commit and event commit before
-checkout. It checks the detached checkout against the same input before
-provisioning. A moved branch requires review of the new tip and a fresh
-dispatch. For a subsequent attempt at the same tip, dispatch again with its
-approved SHA. GitHub reruns increment the attempt counter and fail the gate.
+checkout. All three measurement workflows fetch the event SHA and compare the
+detached HEAD with the owner's input before provisioning. If `develop` moves
+before GitHub selects the dispatch revision, a stale approval fails. If it
+moves afterwards, the run stays bound to the selected commit. Running the new
+tip requires fresh review. Each execution requires a fresh owner dispatch,
+even for the same SHA. GitHub reruns increment the attempt counter and fail the gate.
 [GitHub workflow variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
 
 These checks rely on GitHub's event metadata, control of the owner's account
@@ -195,9 +197,12 @@ variable, environment or change of repository settings.
 The hosted Ubuntu 24.04 runner retains provisioning diagnostics in the job log.
 On success or failure after checkout verification, a collector selects only the
 named runner, preparation, build, inventory, comparison and measurement reports.
-It checks the actual bytes for printable UTF-8 text and permitted whitespace,
-and checks maps against the original ELF again. A rejected file fails collection
-while valid diagnostics remain eligible. Only the collector's fresh directory
+The stock measurement driver writes its output to scratch for this check.
+The collector checks the actual bytes for printable UTF-8 text and permitted
+whitespace, and checks maps against the original ELF again. Detailed footprint
+errors can quote rejected input, so they stay in `WORK_DIR/a-footprint-error.txt`
+or `WORK_DIR/b-footprint-error.txt`. A rejected file fails collection while
+valid diagnostics remain eligible. Only the collector's fresh directory
 is uploaded as `stock-dip-evidence` (run ID and attempt) for 30 days. Original
 inputs and compiled artifacts stay in runner scratch.
 The 25 November results above record the first approved run.

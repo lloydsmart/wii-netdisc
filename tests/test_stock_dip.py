@@ -344,3 +344,32 @@ class PreflightTests(unittest.TestCase):
                          {"result.txt", "b.map", "a-elf.txt", "b-elf.txt", "a-paths.txt", "b-paths.txt",
                           "a-footprint.txt", "b-footprint.txt"})
         self.assertEqual((published / "b.map").read_bytes(), linker_map.read_bytes())
+
+    def test_rejected_map_text_stays_in_scratch(self):
+        from scripts.stock_dip_evidence import collect
+
+        work = self.root / "stock-dip"
+        evidence = work / "evidence"
+        evidence.mkdir(parents=True)
+        root = work / "a"
+        plugin = root / build.DIP.parent
+        plugin.mkdir(parents=True)
+        original, linker_map = footprint_fixture(plugin)
+        original.rename(root / build.DIP.with_suffix(".elf.orig"))
+        linker_map = linker_map.rename(root / build.DIP.with_suffix(".map"))
+        rejected_line = "unrecognised synthetic map row"
+        with linker_map.open("a") as stream:
+            print(rejected_line, file=stream)
+
+        with mock.patch.object(build, "command"), self.assertRaises(ValueError) as error:
+            build.inspect(root, evidence, {"DEVKITARM": "/unused"})
+        self.assertNotIn(rejected_line, str(error.exception))
+        self.assertIn(rejected_line, (work / "a-footprint-error.txt").read_text())
+        self.assertFalse((evidence / "a.map").exists())
+
+        # Exercise the independent publication-time map check as well.
+        (evidence / "a.map").write_bytes(linker_map.read_bytes())
+        self.assertEqual(collect(self.root), ["Excluded a.map (ValueError)"])
+        public = self.root / "stock-dip-public"
+        self.assertFalse((public / "a.map").exists())
+        self.assertNotIn(rejected_line, (public / "a-footprint.txt").read_text())
