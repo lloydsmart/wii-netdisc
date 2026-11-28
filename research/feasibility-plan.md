@@ -76,15 +76,37 @@ refused, a fresh authorised local decision needs that same exclusion before
 local reads can resume. Provider-side selection remains unresolved.
 [Annotated histories and counterexamples](wbfs-provider-selection-study.md)
 
-**Next research task.** Seek target-specific evidence for who can submit or
-retain a DI setter and what provenance the USB RM receives on root open,
-including the first DI request during remount. Require an identified enforcer
-before crediting the restricted interval. A validated DIP device choice now
-merits source investigation because local and virtual opens would address
-distinct endpoints. Export authority, lifetime and executable cost remain open.
-Owner review covers the restricted launch environment, refusal of ambiguous
-restore and which evidence to pursue next.
-[Selection decision and next evidence](wbfs-provider-selection-study.md#decision-and-next-evidence)
+**Source-verified (R0-01/03, 28 November 2026).** A deliberate WBFS selection
+and a saved WBFS reopen are the two DIP callers of the device table. A third
+endpoint could distinguish virtual from local opens while retaining the WFS
+OPEN/READ interface, the body of `WBFS_Read` and the existing u32 saved device.
+FRAG wins on read even when WBFS is set. The stock setter also retains the old
+disc type and offsets. A DVD5 bound can reject the next disc's layer probe
+before it reaches storage. A failed WFS OPEN can leave a root fd, and the
+stock close discards its result. Stock READID inspects its output after a
+positive read status, so an unexpected positive failure can expose stale magic.
+[Minimal DIP selector assessment](minimal-dip-selector-assessment.md)
+
+**Recommended next experiment (R0-03/06, subject to owner review).** Keep the
+selector within `wbfs.c`, `wbfs.h` and `plugin.c`. At successful virtual bind,
+clear both offsets and set the disc type to unknown before admitting reads.
+WFS OPEN requires zero. Only a committed virtual selection returns 1 directly
+from the outer hook. WFS READ requires zero for a complete coherent read and
+a negative result for failure. Convert unexpected positive virtual statuses
+to a negative error. The mapping of forwarded inner results through original
+IOS57 remains unverified.
+
+Make failed virtual acquisition, ambiguous ownership and refused virtual
+restore terminal for the current IOS instance. A close result, later setter or
+reset cannot establish retirement. The provider must isolate old work, and the
+launcher must independently establish a trusted fresh start. Owner review covers
+this one-game restriction, compatible reloads, experimental allocation and
+execution approval. Exercise both real dispatchers in a small PC fixture, then
+measure the complete validated selection, geometry, signed status, close and
+refusal paths in a separately approved matched link against the 1,484-byte
+executable budget. Stock-DIP configuration remains an unresolved alternative.
+[Experiment and acceptance criteria](minimal-dip-selector-assessment.md#footprint-and-proposed-acceptance-criteria) ·
+[Stock-DIP alternative](wbfs-provider-selection-study.md#decision-and-next-evidence)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
