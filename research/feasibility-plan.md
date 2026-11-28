@@ -56,15 +56,37 @@ bytes. Both complete diagnostics therefore stop at the stock executable limit.
 The failed adapter link leaves static RAM fit and retained paths unverified.
 [ADR 0006](../docs/decisions/0006-dip-adapter-sizing-link.md) · [Experimental adapter sizing results](experimental-adapter-sizing-results.md)
 
-**Recommended next research task.** Reconsider the DIP integration boundary
-before implementing a worker. Compare a minimal backing-store IPC shim,
-diagnostic checks that could run outside DIP, alternative executable placement
-supported by source evidence, and integration with an existing storage service.
-Preserve runtime ownership and handback requirements in that comparison.
+**Source-verified (R0-01/02/03, 28 November 2026).** The stock DIP WBFS
+client sends the storage service a six-byte disc selection, then reads by
+logical word offset and byte length. The fragment client instead requires
+USB or SD initialisation and reads device sectors. GX normally builds the
+fragment list from local storage on d2x. On IOS57 v5918 both device names
+share one EHCI/SDHC dispatch thread and its watchdog.
+[Storage interface contracts and dependency diagrams](storage-integration-architecture.md)
+
+**Hypothesis and next research task.** Stock DIP could read a raw ISO
+through the existing WBFS service ABI. Compare three selection contracts
+in annotated PC launch histories for one selected game. Identical local
+and virtual request histories with the same ID reject request-only routing.
+For a configured provider with stock DIP, insert a competing same-ID open
+between authorised configuration and consumption. Trace abandonment, failed
+open and legacy retry, handle reuse, and a restore during remount before
+`SetupDisc`. A missing binding must never select the same-ID local image.
+A counterexample rejects the particular provider contract tested. Unproved
+authority, ordering or exclusion leaves provider-side selection open. A pass
+establishes only a conditional model property. Investigate explicit DIP
+selection if no adequately supported provider contract resolves the ambiguity.
+[Proposed histories and decision criteria](storage-integration-architecture.md#smallest-decisive-next-investigation)
+
+Fakemote demonstrates retaining an original IPC message and acknowledging
+it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
+and watchdog progress, Ethernet dependencies and game-network lifecycle on
+IOS57 remain open. [Fakemote pending/ready helpers](https://github.com/xerpi/fakemote/blob/ad985238dc0716c1f28826eef9b9366689914011/source/main.c#L213-L303)
+
 Architecture selection and further implementation require a separate decision.
-MLOAD placement remains unvalidated. R0 remains open and the hardware recovery
-gate remains closed. Upstream build scripts remain outside R0 except for the
-measurements scoped by ADRs 0003, 0005 and 0006.
+R0 remains open and the hardware recovery gate remains closed. Upstream
+build scripts remain outside R0 except for the measurements scoped by
+ADRs 0003, 0005 and 0006.
 
 ### Exit criteria
 
