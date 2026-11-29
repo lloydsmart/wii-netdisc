@@ -33,8 +33,10 @@ implementation SHA. Worker, MLOAD bootstrap and GX observer work remain outside 
 
 [ADR 0008](docs/decisions/0008-legacy-frag-caller-contract.md) amends the local
 FRAG caller contract for the [ADR 0007 selector](docs/decisions/0007-minimal-dip-selector-sizing-link.md).
-Resuming the three-file PC-only selector patch, native fixture and sizing
-workflow requires independent review and merge of ADR 0008 followed by
+[ADR 0009](docs/decisions/0009-ambiguous-local-restoration.md) requires terminal
+refusal of ambiguous local restoration while preserving the saved local tuple.
+Remediation of the three-file PC-only selector patch, native fixture and sizing
+workflow requires independent review and merge of ADR 0009 followed by
 separate implementation authorisation. Compiling either matched ARM input requires fresh owner
 approval and manual dispatch for the exact reviewed merged implementation SHA.
 Provider, launcher, recovery and hardware work remain outside that scope.

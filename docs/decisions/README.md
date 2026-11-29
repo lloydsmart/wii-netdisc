@@ -17,6 +17,7 @@ Acceptance records an explicit owner decision, not an agent's confidence.
 | [0006](0006-dip-adapter-sizing-link.md) | Accepted | PC-only sizing of the DIP adapter common to the separate-service candidates |
 | [0007](0007-minimal-dip-selector-sizing-link.md) | Accepted | PC-only sizing of a minimal explicit WBFS device selector in DIP |
 | [0008](0008-legacy-frag-caller-contract.md) | Accepted | Local FRAG indirect-buffer contract for the ADR 0007 selector |
+| [0009](0009-ambiguous-local-restoration.md) | Accepted | Refuse ambiguous local restoration while preserving the saved local tuple |
 
 Technical architecture is still proposed. Create a new ADR when the feasibility
 research can support a concrete decision.
