@@ -155,7 +155,7 @@ def inspect(root, toolchain, journal, control=None):
         allocations = []
         for name, expected in journal.policy.STORAGE.items():
             kind, addr, size, _ = symbols[name]
-            if kind not in "Bb" or size != expected or addr % 32 or not any(
+            if kind not in "Bb" or size != expected or addr % getattr(journal.policy, "STORAGE_ALIGNMENT", 32) or not any(
                 n == ".bss" and a <= addr and addr+size <= a+s for n, a, s, _ in sections
             ):
                 raise ValueError("unreconciled static allocation: " + name)

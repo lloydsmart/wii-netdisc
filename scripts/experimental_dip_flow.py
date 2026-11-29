@@ -160,17 +160,19 @@ def path_evidence(listing, journal, required=None):
         required = journal.policy.REQUIRED_PATHS
     witnesses = getattr(journal.policy, "WITNESSES", WITNESSES)
     code, labels = listing.code, listing.labels
-    entry = labels.get("DI_EmulateIoctl")
+    entries = getattr(journal.policy, "ENTRIES", ("DI_EmulateIoctl",))
     # A call's continuation becomes reachable only after a return from its
     # exact destination. Tail branches retain the current return context.
     todo = deque()
     seen, pcs, edges, faults = set(), set(), set(), set()
     returns = defaultdict(set)
     callers = defaultdict(set)
-    if entry is None:
-        faults.add((0, "missing-entry"))
-    else:
-        todo.append((entry, entry, None))
+    for name in entries:
+        entry = labels.get(name)
+        if entry is None:
+            faults.add((0, "missing-entry"))
+        else:
+            todo.append((entry, entry, None))
 
     def transfer(pc, dest, kind, context, mode=None):
         target = code.get(dest)

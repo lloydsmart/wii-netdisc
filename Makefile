@@ -9,3 +9,7 @@ experimental-dip-sizing:
 .PHONY: experimental-adapter-sizing
 experimental-adapter-sizing:
 	python3 -B -m scripts.experimental_adapter build
+
+.PHONY: experimental-selector-sizing
+experimental-selector-sizing:
+	python3 -B -m scripts.experimental_selector build

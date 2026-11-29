@@ -60,21 +60,27 @@ WITNESSES = {
     "trace-return": {("nd_hook", "nd_emit"), ("nd_emit", "__os_sync_after_write")},
 }
 CHECKLIST = set(WITNESSES)
+
+
 # Replace only the experiment-specific closed enumerations. Generic row types,
 # ranges, digest checks and the collector's text/path controls remain shared.
-SCHEMA = dict(direct.SCHEMA)
-for kind, index, choices in (
-        ("pin", 0, set(INPUTS)), ("artifact", 1, ARTIFACTS), ("symbol", 1, SYMBOLS),
-        ("delta", 0, SYMBOLS), ("frame", 0, SYMBOLS), ("missing", 0, REQUIRED_PATHS),
-        ("witness", 0, CHECKLIST), ("review", 0, CHECKLIST), ("diagnostic", 1, DIAG_FILES),
-        ("object", 0, set(OBJECTS))):
-    SCHEMA[kind] = direct.SCHEMA[kind].copy()
-    SCHEMA[kind][index] = choices
+def evidence_schema(policy):
+    schema = dict(direct.SCHEMA)
+    for kind, index, choices in (
+            ("pin", 0, set(policy.INPUTS)), ("artifact", 1, policy.ARTIFACTS), ("symbol", 1, policy.SYMBOLS),
+            ("delta", 0, policy.SYMBOLS), ("frame", 0, policy.SYMBOLS), ("missing", 0, policy.REQUIRED_PATHS),
+            ("witness", 0, policy.CHECKLIST), ("review", 0, policy.CHECKLIST), ("diagnostic", 1, policy.DIAG_FILES),
+            ("object", 0, set(policy.OBJECTS))):
+        schema[kind] = direct.SCHEMA[kind].copy()
+        schema[kind][index] = choices
+
+    schema["dependency"] = [direct.RUN, {"compiler-helper", "interworking-veneer"}, direct.U32, direct.U32]
+    schema["gap"] = [direct.RUN, {"exe", "ram"}, direct.U32, direct.U32]
+    schema["literal-site"] = [direct.U32]
+    return schema
 
 
-SCHEMA["dependency"] = [direct.RUN, {"compiler-helper", "interworking-veneer"}, direct.U32, direct.U32]
-SCHEMA["gap"] = [direct.RUN, {"exe", "ram"}, direct.U32, direct.U32]
-SCHEMA["literal-site"] = [direct.U32]
+SCHEMA = evidence_schema(sys.modules[__name__])
 
 
 def checked_extent(region, address, size, alignment=1, allow_empty=False):
@@ -84,7 +90,8 @@ def checked_extent(region, address, size, alignment=1, allow_empty=False):
         raise ValueError("extent outside linked region")
 
 
-def validate_journal(rows):
+def validate_journal(rows, policy=None):
+    policy = policy or sys.modules[__name__]
     from .experimental_dip_inspect import STOCK_ELF, STOCK_MAP, STOCK_SPAN
     data = defaultdict(list)
     previous = {}
@@ -147,14 +154,16 @@ def validate_journal(rows):
     verdict = next(iter(data["outcome"]), (None,))[0]
     if data["overflow"] and verdict not in (None, "region-overflow"):
         raise ValueError("affirmative overflow contradicts measurement outcome")
-    if not data["overflow"] and verdict not in ("region-overflow", "linked-review-required"):
+    conclusive = bool(data["overflow"]) or verdict in ("region-overflow", "linked-review-required")
+    prefix_check = getattr(policy, "validate_prefix", None)
+    if not conclusive and not prefix_check:
         return
     interrupted = verdict is None
     linked = verdict == "linked-review-required"
     stages = ["approval", "inputs", "prepare", "control", "inspect", "patch", "probe"]
     if linked:
         stages += ["inspect", "finished"]
-    if data["stage"] != [(s,) for s in stages]:
+    if conclusive and data["stage"] != [(s,) for s in stages]:
         raise ValueError("missing or contradictory measurement stages")
 
     # The same digest can legitimately occur before and after extraction.
@@ -178,11 +187,12 @@ def validate_journal(rows):
         elif kind in ("tool", "revision") and stage != "prepare":
             raise ValueError("build identity outside preparation")
         elif kind == "pin":
-            if stage not in ("inputs", "patch") or stage == "inputs" and values[0] not in PINS:
+            if stage not in ("inputs", "patch") or stage == "inputs" and values[0] not in policy.PINS:
                 raise ValueError("pin outside input verification")
             if stage == "inputs":
                 initial_pins.append(tuple(values))
-        elif kind in ("artifact", "build") and stage != values[0]:
+        elif kind in ("artifact", "build") and stage != values[0] and not (
+                prefix_check and kind == "artifact" and (stage, values[0]) == ("patch", "probe")):
             raise ValueError("artifact or build from a different pass")
         elif kind in ("section", "region", "load", "gap", "symbol", "dependency", "fill"):
             if stage != "inspect" or values[0] != run:
@@ -196,9 +206,13 @@ def validate_journal(rows):
                 raise ValueError("identity outside verification")
         elif kind in ("attempted", "overflow", "overflow-report", "overlap") and stage != "probe":
             raise ValueError("range evidence outside failed probe")
-        elif kind == "outcome" and (stage != stages[-1] or (not linked and not claimed)):
+        elif kind == "outcome" and conclusive and (stage != stages[-1] or (not linked and not claimed)):
             raise ValueError("premature conclusion")
-    if Counter(initial_pins) != Counter(PINS.items()):
+    if prefix_check:
+        prefix_check(rows)
+    if not conclusive:
+        return
+    if Counter(initial_pins) != Counter(policy.PINS.items()):
         raise ValueError("incomplete initial input verification")
 
     def exact(kind, expected):
@@ -217,7 +231,7 @@ def validate_journal(rows):
                            ("tool", ("gcc", "ld", "make", "python"))):
         if Counter(row[0] for row in data[kind]) != Counter(list(expected)):
             raise ValueError("missing or contradictory " + kind)
-    exact("pin", list(PINS.items()) + list(INPUTS.items()))
+    exact("pin", list(policy.PINS.items()) + list(policy.INPUTS.items()))
     exact("check", [("source-tar", direct.stock.SOURCE_HASH), ("r32", direct.stock.R32_HASH),
                     ("stock-elf", STOCK_ELF), ("map-normalised", STOCK_MAP)])
     builds = [("control", "recipes-completed"), ("control", "original-linked"), ("probe", "complete-link-invoked")]
@@ -230,12 +244,14 @@ def validate_journal(rows):
         required.add(("prepare", "environment"))  # written in the driver's finally block
     if linked:
         required.update({("probe", "symbols"), ("probe", "disassembly")})
+    if prefix_check:
+        required.update(("probe", name) for name in (*policy.OBJECTS, "link-inputs"))
     if required != logs or len(logs) != len(data["private-digest"]):
         raise ValueError("missing private evidence identities")
     for run in direct.RUN:
-        expected = set(ARTIFACTS)
+        expected = set(policy.ARTIFACTS)
         if run == "control":
-            expected -= {direct.DIP+n for n in OBJECTS}
+            expected -= {direct.DIP+n for n in getattr(policy, "ADDED_OBJECTS", policy.OBJECTS)}
         elif not linked:
             expected -= {direct.DIP+"dip-plugin"+ext for ext in (".elf", ".elf.orig")}
         artifacts = [(n, size, digest) for r, n, size, digest in data["artifact"] if r == run]
@@ -252,14 +268,14 @@ def validate_journal(rows):
     if linked:
         if any(data[k] for k in ("overflow", "attempted", "overflow-report", "overlap")):
             raise ValueError("failed-link evidence in linked result")
-        exact("review", [(name, "manual-required") for name in CHECKLIST])
+        exact("review", [(name, "manual-required") for name in policy.CHECKLIST])
         selected = [(name, addr, size) for run, name, kind, addr, size, _ in data["symbol"]
-                    if run == "probe" and name in STORAGE and kind in "bB"]
-        if Counter((n, size) for n, _, size in selected) != Counter(STORAGE.items()):
+                    if run == "probe" and name in policy.STORAGE and kind in "bB"]
+        if Counter((n, size) for n, _, size in selected) != Counter(policy.STORAGE.items()):
             raise ValueError("missing selected storage")
         blocks = sorted((addr, addr+size) for _, addr, size in selected)
         bss = [(a, a+s) for r, n, a, s in data["section"] if r == "probe" and n == ".bss"]
-        outside = any(a % 32 or not any(lo <= a and b <= hi for lo, hi in bss) for a, b in blocks)
+        outside = any(a % getattr(policy, "STORAGE_ALIGNMENT", 32) or not any(lo <= a and b <= hi for lo, hi in bss) for a, b in blocks)
         if outside or any(b > c for (_, b), (c, _) in zip(blocks, blocks[1:])):
             raise ValueError("invalid selected storage")
     else:
@@ -386,7 +402,7 @@ def journal_at(path):
     return direct.Journal(path, sys.modules[__name__])
 
 
-def require_dispatch(env, head):
+def require_dispatch(env, head, workflow="experimental-adapter.yml"):
     owner = "lloydsmart"
     repo = owner + "/wii-netdisc"
     ref = "refs/heads/develop"
@@ -394,11 +410,11 @@ def require_dispatch(env, head):
     expected = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY=repo,
                     GITHUB_REPOSITORY_OWNER=owner, GITHUB_ACTOR=owner, GITHUB_TRIGGERING_ACTOR=owner,
                     GITHUB_REF=ref, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=approved, GITHUB_WORKFLOW_SHA=approved,
-                    GITHUB_WORKFLOW_REF=f"{repo}/.github/workflows/experimental-adapter.yml@{ref}")
+                    GITHUB_WORKFLOW_REF=f"{repo}/.github/workflows/{workflow}@{ref}")
     if not re.fullmatch(r"[0-9a-f]{40}", approved) or approved != head or any(
         env.get(k) != v for k, v in expected.items()
     ):
-        raise ValueError("adapter sizing requires the exact approved first owner dispatch")
+        raise ValueError("sizing requires the exact approved first owner dispatch")
 
 
 def main(args):

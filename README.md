@@ -19,6 +19,7 @@ points still need source-level verification.
 - [Stock DIP build and footprint measurement](research/d2x-build-baseline.md#run-the-stock-measurement)
 - [Experimental direct-DIP sizing procedure](research/experimental_dip/README.md)
 - [Experimental DIP adapter and sizing procedure](research/experimental_adapter/README.md)
+- [Minimal DIP selector, native fixture and sizing procedure](research/experimental_selector/README.md)
 - [Architecture boundaries](docs/architecture/README.md)
 - [Decision records](docs/decisions/README.md)
 - [Contributing and local checks](CONTRIBUTING.md)

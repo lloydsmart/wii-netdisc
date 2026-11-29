@@ -28,6 +28,9 @@ def integrate(root, inputs, log, journal):
     if any(root.iterdir()):
         raise ValueError("probe extraction requires an empty directory")
     stock.command(["tar", "-xf", inputs], log, cwd=root)
+    for name, expected in getattr(journal.policy, "PREIMAGES", {}).items():
+        stock.verify(root / stock.DIP.parent / name, expected, log)
+        journal.write("pin", "stock/" + direct.DIP + name, expected)
     verify_fixture(journal.policy.FIXTURE, log, journal)
     patch = root / "integration.patch"
     shutil.copyfile(journal.policy.FIXTURE / patch.name, patch)
@@ -89,6 +92,9 @@ def complete_link(root, toolchain, objects, log, journal, failed):
                    r"make(?:\[\d+\])?: Leaving directory .+")
         if any(not any(re.fullmatch(expr, line) for expr in allowed) for line in tail):
             return False
+    construct = getattr(journal.policy, "record_construction", None)
+    if construct and not construct(root, driver, lines, links[0], journal, objects, failed):
+        return False
     journal.write("build", "probe", "complete-link-invoked")
     return True
 
@@ -187,6 +193,13 @@ def record_inspection_error(work, run, error, journal):
     journal.write("diagnostic", "validation", "inspect", 0, "error", "validation-failed")
 
 
+def finish(work, journal, outcome):
+    if hasattr(journal.policy, "record_construction"):
+        journal.write("private-digest", "prepare", "environment", stock.digest(work / "preparation.log"))
+    journal.write("outcome", outcome)
+    return int(outcome != "linked-review-required")
+
+
 def measure_pair(work, env, journal):
     control = None
     objects = None
@@ -204,8 +217,7 @@ def measure_pair(work, env, journal):
                     print(exc, file=out, flush=True)
                     build_records(run, root, log, journal)
                     journal.write("diagnostic", "validation", "integration.patch", 0, "error", "validation-failed")
-                    journal.write("outcome", "patch-error")
-                    return 1
+                    return finish(work, journal, "patch-error")
             journal.write("stage", run)
             try:
                 if run == "control":
@@ -236,30 +248,32 @@ def measure_pair(work, env, journal):
                             for row in evidence:
                                 journal.write("overflow", *row)
                             outcome = "region-overflow"
-                journal.write("outcome", outcome)
-                return 1
+                return finish(work, journal, outcome)
         # An incomplete inventory, converted ELF alone or unreconciled map
         # cannot produce a valid modified measurement.
-        journal.write("build", run, "recipes-completed")
-        if (root / stock.DIP.with_suffix(".elf.orig")).is_file():
-            journal.write("build", run, "original-linked")
+        verify_recipes = hasattr(journal.policy, "record_construction")
+        if not verify_recipes:
+            journal.write("build", run, "recipes-completed")
+            if (root / stock.DIP.with_suffix(".elf.orig")).is_file():
+                journal.write("build", run, "original-linked")
         try:
             build_records(run, root, log, journal)
             stock.inventory(root, work)
             if run == "probe" and not complete_link(root, toolchain, objects, log.read_text(errors="replace"),
                                                     journal, failed=False):
                 raise ValueError("complete patched link invocation unconfirmed")
+            if verify_recipes:
+                journal.write("build", run, "recipes-completed")
+                journal.write("build", run, "original-linked")
             journal.write("stage", "inspect")
             control = inspect(root, toolchain, journal, control)
         except (KeyError, *stock.ERRORS) as exc:
             if run == "control":
                 raise
             record_inspection_error(work, run, exc, journal)
-            journal.write("outcome", "linked-inspection-unresolved")
-            return 1
+            return finish(work, journal, "linked-inspection-unresolved")
     journal.write("stage", "finished")
-    journal.write("outcome", "linked-review-required")
-    return 0
+    return finish(work, journal, "linked-review-required")
 
 
 def main(policy=direct):
@@ -296,16 +310,15 @@ def main(policy=direct):
         return measure_pair(work, env, journal)
     except ControlMismatch as exc:
         record_inspection_error(work, "control", exc, journal)
-        journal.write("outcome", "control-mismatch")
-        return 1
+        return finish(work, journal, "control-mismatch")
     except (KeyError, *stock.ERRORS) as exc:
         with (work / "preparation.log").open("a") as out:
             print(exc, file=out)
         journal.write("diagnostic", "validation", stage, 0, "error", "validation-failed")
-        journal.write("outcome", "input-error" if stage in ("inputs", "prepare") else "invalid-evidence")
-        return 1
+        return finish(work, journal, "input-error" if stage in ("inputs", "prepare") else "invalid-evidence")
     finally:
-        journal.write("private-digest", "prepare", "environment", stock.digest(work / "preparation.log"))
+        if not hasattr(policy, "record_construction"):
+            journal.write("private-digest", "prepare", "environment", stock.digest(work / "preparation.log"))
 
 
 if __name__ == "__main__":

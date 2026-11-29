@@ -205,7 +205,7 @@ class AdapterSizingTests(unittest.TestCase):
         self.journal.path.write_text('["stage", "approval"]\n["workflow", "provision", "failure"]\n')
         adapter.direct.collect(self.root, self.root / "partial", adapter.SCHEMA, adapter.INPUTS)
 
-    def synthetic_pair(self, name, outcome, check_rows=None):
+    def synthetic_pair(self, name, outcome, check_rows=None, *, policy=adapter, source_archive=None, reject_public=False):
         """Real extraction, patch, failure handler and collector, with synthetic recipes and control."""
         from contextlib import ExitStack
         import hashlib
@@ -215,7 +215,8 @@ class AdapterSizingTests(unittest.TestCase):
         import tarfile
         from unittest.mock import patch
         from scripts import experimental_dip_inspect as inspect
-        build = adapter.paired
+        build = policy.paired
+        linked = name.startswith("linked")
         work = self.root / name
         work.mkdir()
         archive = work / "inputs.tar"
@@ -226,21 +227,26 @@ class AdapterSizingTests(unittest.TestCase):
         def digest(content):
             return hashlib.sha256(content).hexdigest()
 
-        original = {"Makefile": makefile, "plugin.c": plugin}
-        with tarfile.open(archive, "w") as tar:
-            for path, src in original.items():
-                entry = tarfile.TarInfo(adapter.direct.DIP+path)
-                entry.size = len(src)
-                tar.addfile(entry, BytesIO(src.encode()))
-        # Use exactly the reviewed zero-context patch against small preimages.
-        diff = (adapter.FIXTURE / "integration.patch").read_text()
-        lines = [line[1:]+"\n" for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
-        postimages = {"Makefile": digest(makefile.replace(stock_objects, lines[0]+stock_objects).encode()),
-                      "plugin.c": digest(("\n"*27+lines[1]+"\n"*653+"".join(lines[2:])).encode())}
-        j = adapter.journal_at(work / "sizing.jsonl")
+        if source_archive is not None:
+            import shutil
+            shutil.copyfile(source_archive, archive)
+            experimental = ""
+        else:
+            original = {"Makefile": makefile, "plugin.c": plugin}
+            with tarfile.open(archive, "w") as tar:
+                for path, src in original.items():
+                    entry = tarfile.TarInfo(policy.direct.DIP+path)
+                    entry.size = len(src)
+                    tar.addfile(entry, BytesIO(src.encode()))
+            # Use exactly the reviewed zero-context patch against small preimages.
+            diff = (policy.FIXTURE / "integration.patch").read_text()
+            lines = [line[1:]+"\n" for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
+            postimages = {"Makefile": digest(makefile.replace(stock_objects, lines[0]+stock_objects).encode()),
+                          "plugin.c": digest(("\n"*27+lines[1]+"\n"*653+"".join(lines[2:])).encode())}
+        j = policy.journal_at(work / "sizing.jsonl")
         control_elf = b"synthetic original"
         control_map = b"synthetic control map"
-        exe, ram = (adapter.direct.REGIONS[k][0] for k in ("exe", "ram"))
+        exe, ram = (policy.direct.REGIONS[k][0] for k in ("exe", "ram"))
         partial_map = ("table 0x0 0x4000\nexe 0x13800000 0x2000\nram 0x13802000 0x40000\n"
                        "Linker script and memory map\n.ios_info_table 0x0 0x34\n.init 0x13800000 0x10\n"
                        ".text 0x13800010 0x2020\n.data 0x13802000 0x20\n.rodata 0x13802020 0x20\n"
@@ -251,10 +257,14 @@ class AdapterSizingTests(unittest.TestCase):
                 path = root / artifact
                 path.parent.mkdir(parents=True, exist_ok=True)
                 value = control_elf if artifact.endswith(".elf.orig") else control_map if artifact.endswith(".map") else b"fixture"
+                if source_archive and artifact in {policy.direct.DIP + n for n in policy.OBJECTS}:
+                    substitute = name in ("stock-" + path.stem, "stock-both")
+                    run = "control" if substitute else root.name
+                    value = f"{run} {artifact}".encode()
                 path.write_bytes(value)
 
         def control(root, inputs, env, log):
-            artifacts(root, adapter.ARTIFACTS - {adapter.direct.DIP+n for n in adapter.OBJECTS})
+            artifacts(root, policy.ARTIFACTS - {policy.direct.DIP+n for n in getattr(policy, "ADDED_OBJECTS", policy.OBJECTS)})
 
         def inspect_layout(root, tools, journal, baseline):
             run = root.name
@@ -265,41 +275,94 @@ class AdapterSizingTests(unittest.TestCase):
                 journal.write("load", run, index, start, start, used if region == "exe" else 32, used)
                 journal.write("section", run, name, start, 32)
                 journal.write("section", run, last, start+32, used-32)
-                journal.write("region", run, region, used, 0, adapter.direct.REGIONS[region][1]-start-used)
+                journal.write("region", run, region, used, 0, policy.direct.REGIONS[region][1]-start-used)
             journal.write("private-digest", run, "symbols", digest(b"symbols"))
             if baseline is None:
                 inspect.control_identity(digest(control_elf), control_map, tools, inspect.STOCK_SPAN, journal)
             else:
                 journal.write("private-digest", run, "disassembly", digest(b"disassembly"))
-                for check in sorted(adapter.CHECKLIST):
+                for check in sorted(policy.CHECKLIST):
                     journal.write("review", check, "manual-required")
                 addr = ram+32
-                for n, size in adapter.STORAGE.items():
+                for n, size in policy.STORAGE.items():
                     journal.write("symbol", run, n, "B", addr, size, "unknown")
                     addr += size
             return {}
 
         def probe(root, env, log):
-            names = set(adapter.ARTIFACTS)
-            if name != "linked":
-                names -= {adapter.direct.DIP+"dip-plugin"+ext for ext in (".elf", ".elf.orig")}
+            names = set(policy.ARTIFACTS)
+            if not linked:
+                names -= {policy.direct.DIP+"dip-plugin"+ext for ext in (".elf", ".elf.orig")}
             if name == "missing-objects":
-                names -= {adapter.direct.DIP+n for n in adapter.OBJECTS}
+                names -= {policy.direct.DIP+n for n in policy.OBJECTS}
             artifacts(root, names)
             command = ("/unused/bin/arm-eabi-gcc -mcpu=arm926ej-s -mthumb -mthumb-interwork -mbig-endian "
                        "-nostartfiles -nostdlib -Wl,-T,link.ld,-Map,dip-plugin.map -Wl,--gc-sections -Wl,-static "
                        f"config.o {experimental} {stock_objects} ../cios-lib/cios-lib.a -lgcc -o dip-plugin.elf.orig")
+            if source_archive:
+                # Expand the actual pinned C recipes without invoking the compiler.
+                env = dict(os.environ, DEVKITARM="/unused", LC_ALL="C", TZ="UTC",
+                           SOURCE_DATE_EPOCH=build.stock.EPOCH)
+                dry_run = subprocess.check_output(
+                    ["make", "--trace", "-B", "-n", "-C", root / policy.direct.DIP, "STRIP=../../stripios", "dip-plugin.elf"],
+                    env=env, text=True)
+                print("$ make --trace -C source/dip-plugin STRIP=../../stripios", file=log)
+                for line in dry_run.splitlines():
+                    if not line.startswith("/unused/bin/arm-eabi-gcc "):
+                        print(line, file=log)
+                        continue
+                    if name.endswith("missing-config") and " config.c" in line:
+                        continue
+                    if name.endswith("duplicate-assembly") and " dip_calls.s" in line:
+                        print(line, file=log)
+                    if line.endswith(" -o dip-plugin.elf.orig"):
+                        command = line
+                        break
+                    for obj in policy.OBJECTS:
+                        stem = Path(obj).stem
+                        if obj in line and name.endswith("long-compile-" + stem):
+                            print(f"/unused/bin/arm-eabi-gcc --compile -O0 {stem}.c", file=log)
+                        if obj in line and name.endswith("relocatable-" + stem):
+                            print(f"/unused/bin/arm-eabi-gcc -r config.o --output=./{obj}", file=log)
+                        if obj in line and name.endswith("response-" + stem):
+                            print("/unused/bin/arm-eabi-gcc @options", file=log)
+                        if obj in line and name.endswith("two-outputs-" + stem):
+                            print(f"/unused/bin/arm-eabi-gcc -c {stem}.c -o extra.o -o {obj}", file=log)
+                        if obj in line and name.endswith("quoted-" + stem):
+                            print(f'/unused/bin/arm-eabi-gcc -c {stem}.c -O0 -o "./{obj}"', file=log)
+                        if obj in line and name.endswith("implicit-" + stem):
+                            print(f"/unused/bin/arm-eabi-gcc -O0 -c ./{stem}.c", file=log)
+                    if "plugin.o" in line:
+                        if "missing-compile" in name:
+                            continue
+                        if name == "wrong-flags":
+                            line = line.replace("-Os", "-O0")
+                        if name == "wrong-source":
+                            line = line.replace(" plugin.c", " wbfs.c")
+                        if name == "other-driver":
+                            print("cc -c wbfs.c -o./plugin.o", file=log)
+                        if name == "duplicate-compile":
+                            print(line, file=log)
+                    print(line, file=log)
             if name == "wrong-argv":
-                command = command.replace(" mailbox.o", "")
+                omitted = "plugin.o" if source_archive else "mailbox.o"
+                command = command.replace(" " + omitted, "")
             if name != "no-invocation":
                 print(command, file=log)
-            if name == "linked":
+            if name.endswith("unknown-invocation"):
+                print("/unused/bin/arm-eabi-gcc --version", file=log)
+            if linked:
+                if source_archive:
+                    print("../../stripios dip-plugin.elf.orig dip-plugin.elf", file=log)
+                    print("stripios - IOS ELF stripper - by neimod", file=log)
+                    print("modded and fixed by Leseratte", file=log)
                 return
             (root / build.stock.DIP.with_suffix(".map")).write_text(partial_map)
             if name == "complete":
                 print("arm-eabi-ld: section '.text' will not fit in region 'exe'", file=log)
             if name == "object-failure":
-                print("make[1]: *** [Makefile:61: mailbox.o] Error 2", file=log)
+                failed = "plugin.o" if source_archive else "mailbox.o"
+                print(f"make[1]: *** [Makefile:61: {failed}] Error 2", file=log)
             print("arm-eabi-ld: region 'exe' overflowed by", 49 if name == "mismatch" else 48, "bytes", file=log)
             if name == "assembler":
                 print("arm-eabi-as: unrecognized option --synthetic-option\nmake: *** [netdisc_gate.o] Error 1", file=log)
@@ -309,10 +372,12 @@ class AdapterSizingTests(unittest.TestCase):
             raise subprocess.CalledProcessError(2, ["synthetic make"])
 
         with ExitStack() as stack:
-            for obj, field, value in ((build.stock, "SOURCE_HASH", build.stock.digest(archive)),
-                                      (adapter, "PATCHED", postimages),
-                                      (adapter, "INPUTS", adapter.PINS | {adapter.direct.DIP+k:v for k,v in postimages.items()}),
-                                      (inspect, "STOCK_ELF", digest(control_elf)), (inspect, "STOCK_MAP", digest(control_map)),
+            if source_archive is None:
+                inputs = policy.PINS | {policy.direct.DIP+k: v for k, v in postimages.items()}
+                stack.enter_context(patch.object(build.stock, "SOURCE_HASH", build.stock.digest(archive)))
+                stack.enter_context(patch.object(policy, "PATCHED", postimages))
+                stack.enter_context(patch.object(policy, "INPUTS", inputs))
+            for obj, field, value in ((inspect, "STOCK_ELF", digest(control_elf)), (inspect, "STOCK_MAP", digest(control_map)),
                                       (build.stock, "build", control), (build.stock, "compile_extraction", probe),
                                       (build, "inspect", inspect_layout)):
                 stack.enter_context(patch.object(obj, field, value))
@@ -322,7 +387,7 @@ class AdapterSizingTests(unittest.TestCase):
             for key, value in (("image","ubuntu24"), ("version","20260101.1.1"), ("run",1), ("attempt",1), ("uid",1000)):
                 j.write("runner", key, value)
             j.write("stage", "inputs")
-            for n, h in adapter.PINS.items():
+            for n, h in policy.PINS.items():
                 j.write("pin", n, h)
             j.write("stage", "prepare")
             j.write("revision", "d2x", build.stock.REV)
@@ -330,21 +395,28 @@ class AdapterSizingTests(unittest.TestCase):
             j.write("check", "r32", build.stock.R32_HASH)
             for tool, version in (("gcc","4.5.1"), ("ld","2.20.1.20100303"), ("make","4.3"), ("python","3.12")):
                 j.write("tool", tool, version)
-            self.assertEqual(build.measure_pair(work, {"DEVKITARM": "/unused"}, j), int(name != "linked"))
-            j.write("private-digest", "prepare", "environment", digest(b"environment"))
+            (work / "preparation.log").write_bytes(b"environment")
+            self.assertEqual(build.measure_pair(work, {"DEVKITARM": "/unused"}, j), int(outcome != "linked-review-required"))
+            if source_archive is None:
+                j.write("private-digest", "prepare", "environment", digest(b"environment"))
             for step in ("provision", "retrieve", "measure"):
-                j.write("workflow", step, "failure" if step == "measure" and name != "linked" else "success")
+                j.write("workflow", step, "failure" if step == "measure" and outcome != "linked-review-required" else "success")
             rows = [json.loads(line) for line in j.path.read_text().splitlines()]
             self.assertIn(["outcome", outcome], rows)
-            adapter.direct.collect(work, work/"public", adapter.SCHEMA, adapter.INPUTS)
+            if reject_public:
+                with self.assertRaises(ValueError):
+                    policy.direct.collect(work, work/"public", policy.SCHEMA, policy.INPUTS, policy)
+                self.assertFalse(list((work/"public").iterdir()))
+                return
+            policy.direct.collect(work, work/"public", policy.SCHEMA, policy.INPUTS, policy)
             if check_rows:
                 check_rows(rows)
             if outcome in ("region-overflow", "linked-review-required"):
                 for kind in ("stage", "build", "runner", "tool", "revision", "pin", "check", "artifact",
-                             "section", "load", "region", "workflow", "overflow-report" if name != "linked" else "review"):
+                             "section", "load", "region", "workflow", "overflow-report" if not linked else "review"):
                     incomplete = [row for row in rows if row[0] != kind]
                     with self.subTest(omitted=kind), self.assertRaises(ValueError):
-                        adapter.validate_journal(incomplete)
+                        adapter.validate_journal(incomplete, policy)
                 if name == "complete":
                     # All fields remain individually well-typed and in range.
                     for kind, position, value in (("overflow-report", 3, 49), ("check", 2, "0"*64),
@@ -353,9 +425,10 @@ class AdapterSizingTests(unittest.TestCase):
                         next(row for row in altered if row[0] == kind
                              and (kind != "overflow-report" or row[2] == "region"))[position] = value
                         with self.subTest(contradiction=kind), self.assertRaises(ValueError):
-                            adapter.validate_journal(altered)
+                            adapter.validate_journal(altered, policy)
             else:
-                self.assertTrue(any(row[0] == "attempted" for row in rows))
+                if not linked:
+                    self.assertTrue(any(row[0] == "attempted" for row in rows))
                 self.assertFalse(any(row[0] == "overflow" for row in rows))
 
     def test_complete_link_and_collection(self):
