@@ -136,11 +136,12 @@ stock control and attempted to occupy 8,932 executable bytes. Its growth of
 occupancy, retained instructions and complete static fit unverified.
 [First selector sizing result and comparison](experimental-selector-sizing-results.md)
 
-**Open research question (R0-03).** The explicit-selector architecture remains
-open. A bounded investigation could ask whether the complete contract can be
-preserved while recovering at least 740 executable bytes, about one third of
-the measured growth. Any optimisation or revised architecture requires a
-separate decision.
+**Source study (R0-03, 29 November 2026).** The two dispatchers repeat some
+forwarding and read-validation work. The retained measurements do not identify
+enough removable code to justify a 740-byte reduction candidate. Obtain
+separately authorised per-function accounting of the measured inputs before
+choosing an optimisation or revisiting placement. The architecture remains open.
+[Selector footprint reduction study](selector-footprint-reduction-study.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
