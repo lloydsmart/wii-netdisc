@@ -128,6 +128,20 @@ Implementation remediation requires independent review and merge of ADR 0009
 followed by separate authorisation.
 [Ambiguous local restoration decision](../docs/decisions/0009-ambiguous-local-restoration.md)
 
+**Experimentally verified (R0-03, 29 November 2026).** The first approved
+link of the complete ADR 0007 selector with both amendments reproduced the
+stock control and attempted to occupy 8,932 executable bytes. Its growth of
+2,224 bytes exceeded the available 1,484 by 740. The partial map placed
+246,976 bytes in static RAM, 64 above stock. The failed link leaves final RAM
+occupancy, retained instructions and complete static fit unverified.
+[First selector sizing result and comparison](experimental-selector-sizing-results.md)
+
+**Open research question (R0-03).** The explicit-selector architecture remains
+open. A bounded investigation could ask whether the complete contract can be
+preserved while recovering at least 740 executable bytes, about one third of
+the measured growth. Any optimisation or revised architecture requires a
+separate decision.
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
@@ -136,7 +150,7 @@ IOS57 remain open. [Fakemote pending/ready helpers](https://github.com/xerpi/fak
 Architecture selection and further implementation require a separate decision.
 R0 remains open and the hardware recovery gate remains closed. Upstream
 build scripts remain outside R0 except for the measurements scoped by
-ADRs 0003, 0005 and 0006.
+ADRs 0003, 0005, 0006 and 0007, with the selector amendments in 0008 and 0009.
 
 ### Exit criteria
 
