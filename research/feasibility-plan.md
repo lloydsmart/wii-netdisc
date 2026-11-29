@@ -143,6 +143,19 @@ separately authorised per-function accounting of the measured inputs before
 choosing an optimisation or revisiting placement. The architecture remains open.
 [Selector footprint reduction study](selector-footprint-reduction-study.md)
 
+**Accepted ADR 0010 (R0-03/05).** Check historical archive identity, fresh
+archive equivalence and historical recorded placement separately. Placement
+requires every historical loose object and the exact raw selector partial
+map. Reconcile all 6,708 stock and 8,932 attempted selector executable bytes,
+including any unidentified remainder. Compare direct-call relocation counts
+for the running-title and ES-save gates by input section. A witnessed range
+total below 740 leaves the saving open if unresolved bytes could decide it.
+On 29 November 2026 the owner accepted both the independently reviewed
+measurement contract and the provenance and public disclosure terms. Signed submission
+and merge precede separate PC-only implementation authorisation. Dispatch
+and independent interpretation have their own gates.
+[Matched selector footprint attribution](../docs/decisions/0010-selector-footprint-attribution.md)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
