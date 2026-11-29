@@ -48,7 +48,7 @@ jobs:
             -o "$RUNNER_TEMP/selector-input.tar" 33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7 \
             source/cios-lib source/dip-plugin stripios_src
 
-      - name: Test PC-only sizing infrastructure and native probe fixtures
+      - name: Test PC-only sizing, attribution and native probe fixtures
         env:
           SELECTOR_SOURCE_TAR: ${{ runner.temp }}/selector-input.tar
         run: timeout 30s python3 -B -m unittest discover -s tests -p 'test_*dip.py' -v

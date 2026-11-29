@@ -101,7 +101,7 @@ def strip_message(line):
         or re.fullmatch(r"Skipping segment 0x[0-9A-F]+", line))
 
 
-def record_construction(root, driver, lines, link_index, journal, objects, failed):
+def dip_compile_trace(driver, lines, link_index, objects, failed):
     start = "$ make --trace -C source/dip-plugin STRIP=../../stripios"
     if lines.count(start) != 1 or start not in lines[:link_index]:
         return False
@@ -131,6 +131,12 @@ def record_construction(root, driver, lines, link_index, journal, objects, faile
     # every subsequent diagnostic/exit line. A successful pass can only
     # convert the linked image and print the pinned converter's messages.
     if not failed and any(not strip_message(line) for line in lines[link_index+1:]):
+        return False
+    return True
+
+
+def record_construction(root, driver, lines, link_index, journal, objects, failed):
+    if not dip_compile_trace(driver, lines, link_index, objects, failed):
         return False
     control = root.parent / "control" / direct.DIP
     patched = root / direct.DIP

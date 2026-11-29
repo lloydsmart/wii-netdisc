@@ -115,7 +115,8 @@ def private_listing(root, toolchain, label, args, elf, journal):
     return path.read_text("ascii")
 
 
-def inspect(root, toolchain, journal, control=None):
+def inspect(root, toolchain, journal, control=None, *, listing_reader=None):
+    listing_reader = listing_reader or private_listing
     run = root.name
     elf, link_map = [root / DIP.with_suffix(ext) for ext in (".elf.orig", ".map")]
     map_data, spans, sections, loads = layout(elf, link_map)
@@ -130,7 +131,7 @@ def inspect(root, toolchain, journal, control=None):
         control_identity(digest(elf), map_data, toolchain, spans, journal)
     for addr, size in re.findall(rb"^ \*fill\*\s+(0x[\da-f]+)\s+(0x[\da-f]+)", map_data, re.M):
         journal.write("fill", run, int(addr, 16), int(size, 16))
-    symbols = list_symbols(private_listing(root, toolchain, "symbols", ["nm", "-nS"], elf, journal))
+    symbols = list_symbols(listing_reader(root, toolchain, "symbols", ["nm", "-nS"], elf, journal))
     symbols = fingerprints(elf, symbols)
     inventory = getattr(journal.policy, "layout_evidence", None)
     if inventory:

@@ -200,7 +200,7 @@ def finish(work, journal, outcome):
     return int(outcome != "linked-review-required")
 
 
-def measure_pair(work, env, journal):
+def measure_pair(work, env, journal, *, stop_at_selector_link=False):
     control = None
     objects = None
     for run in ("control", "probe"):
@@ -265,6 +265,8 @@ def measure_pair(work, env, journal):
             if verify_recipes:
                 journal.write("build", run, "recipes-completed")
                 journal.write("build", run, "original-linked")
+            if run == "probe" and stop_at_selector_link:
+                return finish(work, journal, "linked-inspection-unresolved")
             journal.write("stage", "inspect")
             control = inspect(root, toolchain, journal, control)
         except (KeyError, *stock.ERRORS) as exc:
@@ -276,7 +278,7 @@ def measure_pair(work, env, journal):
     return finish(work, journal, "linked-review-required")
 
 
-def main(policy=direct):
+def main(policy=direct, *, stop_at_selector_link=False):
     if os.geteuid() == 0:
         raise ValueError("run unprivileged")
     work, source, archive = (Path(os.environ[n]).resolve() for n in ("WORK_DIR", "D2X_REPO", "R32_ARCHIVE"))
@@ -307,7 +309,7 @@ def main(policy=direct):
                 raise ValueError("missing resolved version for " + tool)
             journal.write("tool", tool, found[1])
         stage = "inspect"
-        return measure_pair(work, env, journal)
+        return measure_pair(work, env, journal, stop_at_selector_link=stop_at_selector_link)
     except ControlMismatch as exc:
         record_inspection_error(work, "control", exc, journal)
         return finish(work, journal, "control-mismatch")
