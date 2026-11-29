@@ -19,6 +19,7 @@ Acceptance records an explicit owner decision, not an agent's confidence.
 | [0008](0008-legacy-frag-caller-contract.md) | Accepted | Local FRAG indirect-buffer contract for the ADR 0007 selector |
 | [0009](0009-ambiguous-local-restoration.md) | Accepted | Refuse ambiguous local restoration while preserving the saved local tuple |
 | [0010](0010-selector-footprint-attribution.md) | Accepted | Check historical archive identity and map-level placement separately, then attribute stock and attempted selector executable spans |
+| [0011](0011-attribution-failure-diagnostics.md) | Accepted | Five fixed workflow-log diagnostics for whole-file attribution failure |
 
 Technical architecture is still proposed. Create a new ADR when the feasibility
 research can support a concrete decision.

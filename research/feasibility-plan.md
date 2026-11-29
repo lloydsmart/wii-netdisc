@@ -156,6 +156,13 @@ and merge precede separate PC-only implementation authorisation. Dispatch
 and independent interpretation have their own gates.
 [Matched selector footprint attribution](../docs/decisions/0010-selector-footprint-attribution.md)
 
+**Accepted ADR 0011 (R0-03/05).** The first attribution run produced no
+artifact and its failure cause remains unknown. The owner approved five fixed
+workflow-log tokens identifying where collection stopped. Signed submission
+and merge precede separate PC-only implementation authorisation. The consumed
+measurement approval does not carry forward.
+[Attribution failure diagnostics](../docs/decisions/0011-attribution-failure-diagnostics.md)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
