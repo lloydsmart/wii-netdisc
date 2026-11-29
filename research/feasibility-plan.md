@@ -119,6 +119,15 @@ before list access, close or forwarding. Resuming PC implementation requires
 independent review and merge of the amendment followed by separate
 implementation authorisation. [Legacy FRAG caller contract](../docs/decisions/0008-legacy-frag-caller-contract.md)
 
+**Accepted ADR 0009 (R0-03/06).** A saved local mode combining FRAG with
+another bit lacks the list needed for restoration. Refuse before disc storage
+access, continue independent FFS setup and preserve the local refusal tuple
+across a permitted save and compatible reload. Require native fixtures driven
+by real setters and saves, with valid WBFS and exact-mode FRAG controls.
+Implementation remediation requires independent review and merge of ADR 0009
+followed by separate authorisation.
+[Ambiguous local restoration decision](../docs/decisions/0009-ambiguous-local-restoration.md)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
