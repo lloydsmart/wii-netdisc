@@ -1,6 +1,12 @@
 # Minimal DIP selector sizing experiment
 
-**PC implementation for review.** The target is original Wii, IOS57 v5918,
+**Experimentally verified on PC, 29 November 2026.** The first approved link of
+the complete selector attempted to occupy 8,932 of 8,192 executable bytes.
+GNU ld reported a 740-byte overflow. The partial map placed 246,976 bytes in
+static RAM. The failed link leaves final RAM occupancy and instruction
+retention unverified. [First selector sizing result](../experimental-selector-sizing-results.md)
+
+The target is original Wii, IOS57 v5918,
 at d2x `33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7`. The integration patch
 changes two existing translation units and their WBFS header. The device table
 maps 1 to USB, 2 to SD and 3 to the experimental `/dev/wnd`. The native tests
@@ -134,10 +140,11 @@ no in-instance recovery permission.
 | Existing storage | One fd, four aligned vectors and nine aligned scalar words, DIP configuration and save records, and the existing FRAG list and index |
 | Per-call storage | 24-byte continuation frame on host i386, 16-byte local setter snapshot, 20-byte ioctl snapshot, 12-byte fresh load or refusal-save record, acquisition fd and other locals. The linker and compiler determine placement, reuse, alignment and frame sizes. |
 
-The unmeasured costs include validation, locks, interworking, failure paths,
-helpers, literals, padding and stack adjustments. The stock margins are
-1,484 executable bytes and 15,232 static RAM bytes. The native executable
-size says nothing about either target margin.
+The measured whole-link executable growth was 2,224 bytes against a stock
+margin of 1,484. The journal leaves the individual costs of validation, locks,
+interworking, failure paths, helpers, literals, padding and stack adjustments
+unattributed. The attempted static RAM span grew by 64 bytes against the stock
+margin of 15,232.
 
 The dedicated manual workflow runs `make experimental-selector-sizing` only
 after independent review, signed commit, merge and fresh owner approval of
