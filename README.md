@@ -20,6 +20,7 @@ points still need source-level verification.
 - [Experimental direct-DIP sizing procedure](research/experimental_dip/README.md)
 - [Experimental DIP adapter and sizing procedure](research/experimental_adapter/README.md)
 - [Minimal DIP selector, native fixture and sizing procedure](research/experimental_selector/README.md)
+- [Matched selector footprint attribution and evidence](research/selector-footprint-attribution.md)
 - [Architecture boundaries](docs/architecture/README.md)
 - [Decision records](docs/decisions/README.md)
 - [Contributing and local checks](CONTRIBUTING.md)

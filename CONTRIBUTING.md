@@ -52,6 +52,7 @@ timeout 30s python3 -B -m unittest discover -s tests -p 'test_experimental_dip.p
 timeout 30s python3 -B -m unittest discover -s tests -p 'test_native_dip.py' -v
 timeout 30s python3 -B -m unittest discover -s tests -p 'test_adapter_dip.py' -v
 python3 -B -m unittest discover -s tests -p 'test_selector_dip.py' -v
+python3 -B -m unittest discover -s tests -p 'test_attribution_dip.py' -v
 markdownlint-cli2
 actionlint
 ```
@@ -84,7 +85,9 @@ The native probe fixtures use the host GCC and Linux i386 process ABI with
 synthetic IOS calls. The selector fixture also requires the pinned public d2x
 source. It fetches to temporary scratch or accepts a verified archive through
 `SELECTOR_SOURCE_TAR`. CI retrieves the source before its 30-second combined
-sizing test step. [Selector fixture inputs](research/experimental_selector/README.md#native-validation)
+sizing test step. The same discovery pattern includes the synthetic attribution reader,
+paired witnesses and publication tests. [Attribution validation](research/selector-footprint-attribution.md)
+[Selector fixture inputs](research/experimental_selector/README.md#native-validation)
 [Fixture assumptions and test coverage](research/fixture_sim/README.md)
 
 ## Code scanning
