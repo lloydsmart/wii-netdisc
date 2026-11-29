@@ -39,7 +39,18 @@ jobs:
       - name: Test PC-only diagnostic fixture simulation
         run: timeout 30s python3 -B -m unittest discover -s tests -p 'test_fixture_sim.py' -v
 
+      - name: Retrieve pinned source for the native selector fixture
+        run: |
+          git init --bare "$RUNNER_TEMP/selector-input.git"
+          git -C "$RUNNER_TEMP/selector-input.git" fetch --depth=1 --no-tags https://github.com/wiidev/d2x-cios.git \
+            33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7
+          git --no-replace-objects -C "$RUNNER_TEMP/selector-input.git" archive --format=tar \
+            -o "$RUNNER_TEMP/selector-input.tar" 33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7 \
+            source/cios-lib source/dip-plugin stripios_src
+
       - name: Test PC-only sizing infrastructure and native probe fixtures
+        env:
+          SELECTOR_SOURCE_TAR: ${{ runner.temp }}/selector-input.tar
         run: timeout 30s python3 -B -m unittest discover -s tests -p 'test_*dip.py' -v
 
       - name: Lint Markdown

@@ -180,7 +180,7 @@ class Journal:
             print(json.dumps(row, ensure_ascii=True), file=stream)
 
 
-def collect(work, destination, schema=SCHEMA, inputs=INPUTS):
+def collect(work, destination, schema=SCHEMA, inputs=INPUTS, policy=None):
     destination.mkdir()
     for name in ALLOWED:
         src = work / name
@@ -194,7 +194,7 @@ def collect(work, destination, schema=SCHEMA, inputs=INPUTS):
             validate(row, schema, inputs)
         if "literal-site" in schema:
             from .experimental_adapter import validate_journal
-            validate_journal(rows)
+            validate_journal(rows, policy)
         # Reserialise only parsed data after validating the entire artifact.
         (destination / name).write_text("".join(json.dumps(row) + "\n" for row in rows))
 

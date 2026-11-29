@@ -51,6 +51,7 @@ timeout 30s python3 -B -m unittest discover -s tests -p 'test_stock_dip.py' -v
 timeout 30s python3 -B -m unittest discover -s tests -p 'test_experimental_dip.py' -v
 timeout 30s python3 -B -m unittest discover -s tests -p 'test_native_dip.py' -v
 timeout 30s python3 -B -m unittest discover -s tests -p 'test_adapter_dip.py' -v
+python3 -B -m unittest discover -s tests -p 'test_selector_dip.py' -v
 markdownlint-cli2
 actionlint
 ```
@@ -80,7 +81,10 @@ access. Both long-lived branches require an up-to-date `Repository checks` resul
 from GitHub Actions before merging. The TCP peer tests use loopback. The
 deterministic fixture suite uses synthetic events and explicit clock samples.
 The native probe fixtures use the host GCC and Linux i386 process ABI with
-synthetic IOS calls. CI allows 30 seconds for the combined sizing tests.
+synthetic IOS calls. The selector fixture also requires the pinned public d2x
+source. It fetches to temporary scratch or accepts a verified archive through
+`SELECTOR_SOURCE_TAR`. CI retrieves the source before its 30-second combined
+sizing test step. [Selector fixture inputs](research/experimental_selector/README.md#native-validation)
 [Fixture assumptions and test coverage](research/fixture_sim/README.md)
 
 ## Code scanning
@@ -91,7 +95,7 @@ and supports manual dispatch. Its `security-extended` suite includes the default
 security queries and adds lower-precision queries for maintainer triage.
 
 The three analyses cover the checked-in C sources and headers for the experimental
-DIP probe, adapter and native fixtures, the Python research modules, scripts and
+DIP probe, adapter and native fixtures (including the selector harness), the Python research modules, scripts and
 tests, and the GitHub Actions workflow definitions. Each publishes its own result.
 The Actions scan reads the definitions of the owner-gated measurement workflows
 without invoking them.
@@ -100,7 +104,7 @@ C/C++ uses `build-mode: none`. CodeQL infers include paths and preprocessor
 definitions from the checkout. Missing upstream headers such as `plugin.h` and
 `syscalls.h` and target-specific compiler flags can limit type resolution and
 hide data flows. The scan omits the upstream tree assembled by the sizing build,
-including patched upstream C, and does not analyze the ARM assembly gates.
+including the selector patch applied only in scratch, and does not analyze the ARM assembly gates.
 Review extractor diagnostics and file coverage alongside alerts when establishing
 the baseline. [GitHub's compiled-language analysis guide](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/codeql-for-compiled-languages)
 
