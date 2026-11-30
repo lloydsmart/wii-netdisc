@@ -71,6 +71,28 @@ class SelectorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         return result.stdout
 
+    def test_rebalance_extractions_change_only_reviewed_script_bytes(self):
+        from scripts import rebalance_pair as rebalance
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work/"inputs.tar").symlink_to(self.archive)
+            journal = selector.journal_at(work/"pins.jsonl")
+            for run in ("control", "probe"):
+                root = work/run
+                root.mkdir()
+                with (work/(run+".log")).open("w") as log:
+                    rebalance.prepare_source(root, work, log, journal)
+            stock_path, probe_path = (work/run/rebalance.LINKER for run in ("control", "probe"))
+            self.assertEqual(pair.stock.digest(stock_path), rebalance.PREIMAGE)
+            self.assertEqual(pair.stock.digest(probe_path), rebalance.POSTIMAGE)
+            original = stock_path.read_bytes()
+            expected = original.replace(b"0x13802000", b"0x13803000").replace(
+                b"LENGTH = 0x2000", b"LENGTH = 0x3000").replace(b"LENGTH = 0x40000", b"LENGTH = 0x3f000")
+            self.assertEqual(probe_path.read_bytes(), expected)
+            with self.assertRaises(ValueError):
+                rebalance.change_script(original.replace(b"\r\n", b"\n"))
+
     def test_local_routes_and_separate_envelopes(self):
         self.case("local")
 

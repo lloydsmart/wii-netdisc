@@ -221,7 +221,7 @@ def contributing_members(link_map, library, archive):
     return consistent, tables
 
 
-def verify_common_allocations(link_map, roots, selected, libraries):
+def verify_common_allocations(link_map, roots, selected, libraries, *, loose_owners=None):
     """Reconcile archive COMMON ownership and the member's allocated extent in RAM."""
     common = {path: {s.name: s for s in obj.symbols if s.section == 0xfff2}
               for path, obj in selected.items()}
@@ -230,6 +230,8 @@ def verify_common_allocations(link_map, roots, selected, libraries):
     allocation_owner = {}
     for path, name, size in link_map.common_allocations:
         member = archive_member(path)
+        if loose_owners is not None:
+            require(path in selected and name in common[path])
         if not member and name not in relevant_names:
             continue
         if member and path not in selected:
@@ -251,6 +253,8 @@ def verify_common_allocations(link_map, roots, selected, libraries):
         allocation_owner[name] = path
 
     for path, name, _ in link_map.common_locations:
+        if loose_owners is not None:
+            require(name in allocation_owner)
         if name in allocation_owner:
             require(path == allocation_owner[name])
 
@@ -282,6 +286,8 @@ def verify_common_allocations(link_map, roots, selected, libraries):
             cursor += symbol.size
         require(cursor == end)
         observed = [(name, addr) for p, name, addr in link_map.common_locations if p == path]
+        if loose_owners is not None and path in loose_owners:
+            require(dict(observed) == addresses)
         require(len(dict(observed)) == len(observed) and all(addresses.get(n) == a for n,a in observed))
 
 

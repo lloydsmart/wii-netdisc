@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import re
 
 from .attribution_elf import CallTargets, Unresolved, content_ranges, require
-from .dip_footprint import parse_map
+from .dip_footprint import REGIONS, parse_map
 
 ORIGIN = 0x13800000
 OWNERS = ("plugin", "wbfs", "other-dip", "cios-lib", "libgcc", "linker", "unknown")
@@ -48,13 +48,17 @@ class Contribution:
 
 
 class LinkMap:
-    def __init__(self, raw):
-        headers = parse_map(raw)
+    def __init__(self, raw, regions=REGIONS, *, strict_fills=False):
+        headers = parse_map(raw, regions)
+        self.output_extents = defaultdict(list)
+        for name, address, size in headers:
+            self.output_extents[name].append((address, address + size))
         self.outputs = {name[1:]: (a, a + size) for name, a, size in headers if name in (".init", ".text")}
         require(len(self.outputs) == 2 and sum(n in (".init", ".text") for n, _, _ in headers) == 2)
         require(self.outputs["init"][0] == ORIGIN and self.outputs["init"][1] <= self.outputs["text"][0])
         self.inputs = []
         self.fills = []
+        self.output_fills = defaultdict(list)
         self.bss = [(a, a+size) for name, a, size in headers if name == ".bss"]
         self.bss_fills = []
         self.common_allocations = []
@@ -68,6 +72,7 @@ class LinkMap:
         member_spelling = re.compile(r"(?:^|\s)[^()\s*]+(?:\.a\(|\([^()\s]+\.o\))")
         last_input_line = None
         common_owner = None
+        in_layout = False
         for number, line in enumerate(raw.splitlines(), 1):
             if common_owner is not None:
                 location = re.fullmatch(r"\s+(0x[\da-fA-F]+)\s+(\S+)\s*", line)
@@ -116,6 +121,7 @@ class LinkMap:
                 context = None
             elif line == "Linker script and memory map":
                 context = "layout"
+                in_layout = True
             elif line.startswith("LOAD "):
                 self.loads.append(line[5:].strip())
             elif context == "archive":
@@ -139,16 +145,19 @@ class LinkMap:
                     self.uninterpreted_lines.add(number)
                 else:
                     self.common_allocations.append((allocation[3], allocation[1], int(allocation[2], 16)))
-            elif line.startswith("."):
+            elif line.startswith(".") or (strict_fills and in_layout and line and not line[0].isspace()):
                 context = line.split()[0]
-            elif context and (context.startswith(".") or context == "discarded"):
+                if strict_fills:
+                    require(context not in ("discarded", "archive", "common", "layout"))
+            elif context and (context.startswith(".") or context == "discarded" or (strict_fills and in_layout)):
                 if re.fullmatch(r" [\w.$-]+", line):
                     pending = (number, line.strip())
                     continue
                 m = re.fullmatch(entry, line)
                 if m:
                     name, address, size, path = m.groups()
-                    if name.startswith(".") or name == "COMMON" or member_spelling.search(path):
+                    if (name.startswith(".") or name == "COMMON" or member_spelling.search(path)
+                            or (strict_fills and name != "*fill*")):
                         self.inputs.append(Contribution(context, name, int(address, 16), int(size, 16), path))
                         last_input_line = number
                         if name == "COMMON":
@@ -158,8 +167,11 @@ class LinkMap:
                     self.uninterpreted_lines.add(number)
                     continue
                 fill = re.fullmatch(r" \*fill\*\s+(0x[\da-fA-F]+)\s+(0x[\da-fA-F]+)(?:\s+\S+)?\s*", line)
-                if not fill and line.lstrip().startswith("*fill*") and context in (".init", ".text", ".bss"):
+                checked_fill = strict_fills or context in (".init", ".text", ".bss")
+                if checked_fill and not fill and line.lstrip().startswith("*fill*"):
                     self.uninterpreted_lines.add(number)
+                if fill:
+                    self.output_fills[context].append((int(fill[1], 16), int(fill[2], 16)))
                 if fill and context in (".init", ".text"):
                     self.fills.append((context[1:], int(fill[1], 16), int(fill[2], 16)))
                 if fill and context == ".bss":

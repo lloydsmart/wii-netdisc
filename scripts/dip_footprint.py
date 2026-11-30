@@ -26,11 +26,11 @@ def plain_text(data):
     return value
 
 
-def parse_map(map_text):
+def parse_map(map_text, regions=REGIONS):
     memory, separator, layout = map_text.partition("Linker script and memory map")
     if not separator:
         raise ValueError("missing linker map layout")
-    for region, (start, end) in REGIONS.items():
+    for region, (start, end) in regions.items():
         row = re.search(rf"^{region}\s+(0x\w+)\s+(0x\w+)", memory, re.MULTILINE)
         if not row or tuple(int(v, 16) for v in row.groups()) != (start, end - start):
             raise ValueError(f"unexpected map bounds for {region}")
@@ -63,7 +63,7 @@ def parse_map(map_text):
     return outputs
 
 
-def measure(original: Path, linker_map: Path, report):
+def measure(original: Path, linker_map: Path, report, *, regions=REGIONS):
     data = original.read_bytes()
     if data[:7] != b"\x7fELF\x01\x02\x01":
         raise ValueError("expected ELF32 big-endian input")
@@ -92,11 +92,11 @@ def measure(original: Path, linker_map: Path, report):
         raise ValueError("truncated ELF section name table")
     names = data[strings_offset:strings_offset + strings_size]
     map_bytes = linker_map.read_bytes()
-    map_sections = parse_map(plain_text(map_bytes))
+    map_sections = parse_map(plain_text(map_bytes), regions)
     matched = set()
     anchors = {i: [] for i, *_ in loads}
     allocated = []
-    high = {key: start for key, (start, _) in REGIONS.items()}
+    high = {key: start for key, (start, _) in regions.items()}
     ram_bytes = bss_bytes = 0
     seen = set()
     for name_off, kind, flags, addr, off, size, _, _, align, _ in sections:
@@ -110,7 +110,7 @@ def measure(original: Path, linker_map: Path, report):
         if not size:
             continue
         end = addr + size
-        region = next((key for key, (a, b) in REGIONS.items() if a <= addr < b and end <= b), None)
+        region = next((key for key, (a, b) in regions.items() if a <= addr < b and end <= b), None)
         if region is None or (name, addr, size) not in map_sections:
             raise ValueError(f"{name} {addr:#x}+{size:#x} outside region or disagrees with map")
         matched.add(key)
@@ -137,9 +137,9 @@ def measure(original: Path, linker_map: Path, report):
             if not nobits and (end > vma + filesz or off - offset != displacement):
                 continue
             section_lma = paddr + displacement
-            if name in STOCK_LOAD_ADDRESS and section_lma != STOCK_LOAD_ADDRESS[name]:
+            if name in STOCK_LOAD_ADDRESS and section_lma != regions[EXPECTED_REGION[name]][0]:
                 raise ValueError(f"{name} physical load address {section_lma:#010x} in LOAD {i}; "
-                                 f"stock linker script requires {STOCK_LOAD_ADDRESS[name]:#010x}")
+                                 f"linker script requires {regions[EXPECTED_REGION[name]][0]:#010x}")
             if section_lma == load_addr:
                 covering.append(i)
         if not covering:
@@ -158,7 +158,7 @@ def measure(original: Path, linker_map: Path, report):
     required = {".ios_info_table", ".init", ".text", ".bss"}
     if required - seen or not bss_bytes:
         raise ValueError(f"incomplete stock layout: missing {sorted(required - seen)} or memory-only BSS")
-    exe_start, exe_end = REGIONS["exe"]
+    exe_start, exe_end = regions["exe"]
     for name, addr, size in sorted(map_sections.keys() - matched):
         if size:
             raise ValueError(f"map output {name} {addr:#x}+{size:#x} has no matching ELF section")
@@ -187,7 +187,7 @@ def measure(original: Path, linker_map: Path, report):
     print(f"Executable occupied span [{exe_start:#010x}, {high['exe']:#010x}): "
           f"{high['exe'] - exe_start} bytes", file=report)
     print(f"Contiguous trailing executable headroom: {exe_end - high['exe']} bytes", file=report)
-    print(f"Static RAM: span={high['ram'] - REGIONS['ram'][0]} bytes, "
+    print(f"Static RAM: span={high['ram'] - regions['ram'][0]} bytes, "
           f"allocated sections={ram_bytes}, file-backed={ram_bytes - bss_bytes}, "
           f"memory-only={bss_bytes}", file=report)
     return map_bytes

@@ -88,25 +88,33 @@ def source_inputs(work):
     require(stock.digest(work/"inputs.tar") == stock.SOURCE_HASH)
     require(stock.digest(selector.FIXTURE/"integration.patch") == selector.PINS["integration.patch"])
     require(stock.digest(work/"probe/integration.patch") == selector.PINS["integration.patch"])
+    for side in SIDES.values():
+        verify_source_tree(work/side, work/"inputs.tar", selector.PATCHED if side == "probe" else {})
+
+
+def verify_source_tree(root, archive, postimages, *, extra_files=None):
+    """Compare every extracted source with the pinned tar and explicit DIP replacements."""
     observed = set()
     parents = set()
-    dip = "source/dip-plugin/"
-    preimages = {dip+n: digest for n,digest in selector.PREIMAGES.items()}
-    postimages = {dip+n: digest for n,digest in selector.PATCHED.items()}
-    with tarfile.open(work/"inputs.tar", "r:") as source:
+    source_files = set()
+    prefix = "source/dip-plugin/"
+    with tarfile.open(archive, "r:") as source:
         for entry in source:
             if entry.isdir():
                 continue
             require(entry.isfile())
-            digest = hashlib.sha256(source.extractfile(entry).read()).hexdigest()
-            for side in SIDES.values():
-                path = work/side/entry.name
-                expected = postimages.get(entry.name, digest) if side == "probe" else digest
-                require(identity(path, parents)[1] == expected)
-            if entry.name in preimages:
-                require(digest == preimages[entry.name])
-                observed.add(entry.name)
-    require(observed == preimages.keys())
+            source_files.add(entry.name)
+            with source.extractfile(entry) as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            name = entry.name.removeprefix(prefix) if entry.name.startswith(prefix) else None
+            if name in selector.PREIMAGES:
+                require(digest == selector.PREIMAGES[name])
+            require(identity(root/entry.name, parents)[1] == postimages.get(name, digest))
+            observed.add(name)
+    require(observed.issuperset(selector.PREIMAGES) and observed.issuperset(postimages))
+    if extra_files is not None:
+        leaves = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_symlink() or not p.is_dir()}
+        require(leaves == source_files | extra_files)
 
 
 def lib_recipe(toolchain):
@@ -244,13 +252,17 @@ def ordered_trace(root, toolchain, log, failed):
     return sink.rows
 
 
+def historical_selector_ranges():
+    ram = ORIGIN + 8192
+    return {".ios_info_table": (0, 52), ".init": (ORIGIN, ORIGIN+20), ".text": (ORIGIN+32, ORIGIN+8932),
+            ".data": (ram, ram+352), ".rodata": (ram+352, ram+852), ".bss": (ram+864, ram+246976)}
+
+
 def historical_overflow(log, path):
     witness = Witness()
     evidence = inspect.overflow(log, path, witness)
     ranges = inspect.attempted_ranges(path)
-    ram = ORIGIN + 8192
-    expected = {".ios_info_table": (0, 52), ".init": (ORIGIN, ORIGIN+20), ".text": (ORIGIN+32, ORIGIN+8932),
-                ".data": (ram, ram+352), ".rodata": (ram+352, ram+852), ".bss": (ram+864, ram+246976)}
+    expected = historical_selector_ranges()
     require(ranges == expected)
     expected_rows = [["overflow-report", "exe", ".text", None, None], ["overflow-report", "exe", "region", 740, None],
                      ["overlap", ".data", *expected[".data"], ".text", *expected[".text"]]]
@@ -293,14 +305,17 @@ def distribution_digest(archive, members, toolchain, path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def resolve_tools(work, distribution, directories):
+REVIEW_TOOLS = {"arm-eabi-"+name for name in ("nm", "objdump", "readelf", "size")}
+
+
+def resolve_tools(work, distribution, directories, *, extra_programs=(), inspection=None):
     """Recheck the measured driver and its helpers before trusting its two runtime selections."""
     require(stock.digest(distribution) == stock.R32_HASH)
     toolchain = work/"devkitARM"
     env = {"DEVKITARM": str(toolchain), "PATH": os.environ["PATH"], "LC_ALL": "C", "TZ": "UTC",
            "TMPDIR": str(work), "SOURCE_DATE_EPOCH": stock.EPOCH}
     driver = toolchain/"bin/arm-eabi-gcc"
-    programs = [toolchain/("bin/arm-eabi-"+name) for name in ("gcc", "ar", "nm", "size", "as", "ld", "readelf")]
+    programs = [toolchain/("bin/arm-eabi-"+name) for name in ("gcc", "ar", "nm", "size", "as", "ld", "readelf", *extra_programs)]
 
     def query(argv, cwd=None):
         try:
@@ -313,15 +328,18 @@ def resolve_tools(work, distribution, directories):
 
     with tarfile.open(distribution, "r:gz") as archive:
         members = {m.name.removeprefix("./"): m for m in archive.getmembers()}
-        verified = set()
+        verified = {}
 
         def verify(path):
             if path not in verified:
-                require(distribution_digest(archive, members, toolchain, path) == stock.digest(path))
-                verified.add(path)
+                expected = distribution_digest(archive, members, toolchain, path)
+                require(expected == stock.digest(path))
+                verified[path] = expected
 
         for program in programs:
             verify(program)
+            if inspection is not None and program.name in REVIEW_TOOLS:
+                inspection[str(program.relative_to(toolchain))] = verified[program]
         for name in ("cc1", "collect2", "as", "ld"):
             resolved = query([driver, "-print-prog-name="+name]).strip()
             path = Path(resolved)
