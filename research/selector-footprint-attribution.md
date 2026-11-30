@@ -8,6 +8,86 @@ The dispatch revision identifies the independently reviewed and merged
 measurement infrastructure. The [historical sizing result](experimental-selector-sizing-results.md)
 describes the original link.
 
+## Local result and placement follow-up
+
+**Experimentally verified locally, owner-supplied aggregate handover (30 November 2026).**
+The authorised ADR 0012 matched build reproduced historical stock placement
+(6,708 executable and 246,912 static RAM bytes) and attempted selector placement
+(8,932 and 246,976 bytes). Both executable ledgers reconciled with zero residual.
+Growth was 2,224 bytes and the original executable region overflowed by 740.
+Historical archive identity differed. The independent fresh archive equivalence
+check passed. The selector link failed. Neither hosted attribution attempt
+established reproduction. This account uses only the supplied aggregates.
+[Historical link](experimental-selector-sizing-results.md) ·
+[Local provenance and disclosure](../docs/decisions/0012-private-attribution-diagnostics.md)
+
+**Optimisation assessment: uncertain.** The reconciled spans explain where
+the measured bytes went. They do not establish enough removable bytes to
+justify implementing a contract-preserving optimisation. The bounded review
+therefore preferred testing one change to placement. [Reduction study](selector-footprint-reduction-study.md)
+
+**Source-verified layout history.** An earlier IOS57 v5918 recipe moved the DIP
+boundary and writable physical origin together by 4 KiB while keeping its end
+fixed. Upstream subsequently enlarged DIP RAM for FRAG and moved FFSP and ES.
+A different five-module recipe for the same base included the proposed low page
+in FFSP's declared executable range. Today's 25-content recipe selects six custom
+modules, including DIPP at content ID `0x20`. None of the other five declares
+either page below. The base-DI hooks take their DIPP destinations from linked
+symbols. Startup restores the prior permissions before ordinary DI dispatch.
+[Boundary change](https://github.com/wiidev/d2x-cios/commit/f77a78de56479b664a8ba8503c6b02938e5fbb07) ·
+[FRAG layout change](https://github.com/wiidev/d2x-cios/commit/c469b0f5fd7168005b034ac759925b6bad90c405) ·
+[Historical FFSP layout](https://github.com/wiidev/d2x-cios/blob/765e3650fbdcde8a63e67446c883b2f785d86429/source/ffs-plugin/link.ld#L5-L14) ·
+[Associated five-module recipe](https://github.com/wiidev/d2x-cios/blob/765e3650fbdcde8a63e67446c883b2f785d86429/data/ciosmaps.xml#L291-L347) ·
+[Selected content map](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/data/ciosmaps.xml#L250-L302) ·
+[Module layouts](separate-ios-service-placement.md#memory-and-execution-contexts) ·
+[Hook installation](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/patches.c#L47-L147) ·
+[Permission restoration](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/cios-lib/ios.c#L46-L67)
+
+**Projected page use.** StarStruck's module loader rounds memory extents to
+4 KiB, zeroes the BSS tail, applies access and domain flags and maps an
+uncached alias. This reimplementation supplies a provisional model. The
+bounded review found no equivalent page-level witness for original IOS57 v5918.
+[Comparator loader](https://github.com/DacoTaco/StarStruck/blob/ec0508f1db187f97764e6c1ac4b0076c09ec77f4/kernel/source/scheduler/threads.c#L678-L732)
+
+| Physical range, exclusive end | Change under the model | Required target evidence |
+| --- | --- | --- |
+| `[0x13802000, 0x13803000)` | Stock places all initialised data and rodata and the beginning of BSS here. The projected text ends 740 bytes into the page. | Compatible backing and instruction fetch by the live DI caller after hook installation. Account for readers of displaced data and outstanding writers through every alias. |
+| `[0x1383f000, 0x13840000)` | Stock RAM ends at `0x1383e480`. Projected RAM ends at `0x1383f4c0`. If the descending startup stack remains the final BSS contribution, its upper 1,216 bytes occupy this new page. | Loader zero-fill and startup stack writes must reach the intended backing. Establish page ownership including the 2,880 bytes of rounding. |
+
+The stock ELF provides the section bounds. The linker puts the startup stack
+reservation after conventional BSS and COMMON. Its top and size reach the
+loader through the startup record. Only a complete new link could locate the
+selector's actual stack. [Stock ELF](d2x-build-baseline.md#original-dip-elf-footprint) ·
+[BSS ordering](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/link.ld#L48-L58) ·
+[Stack and NOTE](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/start.s#L37-L71)
+
+**Pointer consumers.** USB and SD read the offset and length through the
+supplied WFS vectors. The payload has its own destination and can pass on
+to controller DMA. FRAG copies the caller's list into linked BSS and uses
+a separate DI heap sector buffer. Exact FRAG save/restore lends the filesystem
+that BSS address and persists the list bytes. FFSP accesses mode and path
+through request vectors. The selector also temporarily publishes a pointer
+to a continuation on the calling DI thread's stack. None of these traced
+paths requires the old writable origin. [WFS client](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/wbfs.c#L36-L97) ·
+[USB handler](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/loop.c#L223-L250) ·
+[SD handler](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/cios-lib/sdhc_server.c#L119-L197) ·
+[SDIO DMA](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/cios-lib/sdio.c#L146-L193) ·
+[FRAG initialisation](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/frag.c#L229-L279) ·
+[Configuration I/O](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/dip-plugin/config.c#L89-L148) ·
+[FFSP handler](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ffs-plugin/plugin.c#L932-L980) ·
+[Selector callbacks](experimental_selector/README.md#admission-exclusion-and-handback)
+
+**Unresolved on target.** Neither the reviewed layouts nor the pointer traces
+establish physical ownership, effective permissions and domains across ARM and
+PPC cached and uncached aliases, coherent external access or the live DI stack
+margin. MLOAD requests PPC access to MEM2. A GX pre-reload scan can write by
+pattern. The exact writers, duration of IPC/DMA loans and retirement of callbacks
+and requests before reuse on reload remain open. A conflicting occupant, required
+write into text or incompatible mapping blocks runtime adoption. The evidence
+supports a conditional PC-only static experiment under [accepted ADR 0013](../docs/decisions/0013-dip-rebalance-sizing.md).
+[MLOAD startup](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/mload-module/main.c#L198-L261) ·
+[GX range scan](https://github.com/wiidev/usbloadergx/blob/e25c4f3501ed957b7db73f79c51fdf00715ab2e2/source/libs/libruntimeiospatch/runtimeiospatch.c#L112-L150)
+
 ## Historical witnesses
 
 Run 46273859627, attempt 1, produced artifact 15314654932. Its sole
@@ -162,8 +242,8 @@ Run `python3 -B -m unittest discover -s tests -p 'test_attribution_dip.py' -v`.
 The fixtures construct synthetic ELF tables, archives, traces, maps and a
 private journal in temporary directories. They simulate the tool queries
 at the subprocess boundary. The normal 120-second sizing discovery includes
-this suite. Only a separately authorised hosted measurement can test
-reproduction of the real matched inputs. R0 remains open and the hardware
+this suite. Reproduction of the real matched inputs requires a separately
+authorised measurement. R0 remains open and the hardware
 recovery gate remains closed.
 
 The separate [private diagnostic procedure](private-attribution-diagnostics.md)
