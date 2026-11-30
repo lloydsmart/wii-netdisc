@@ -45,7 +45,7 @@ Provider, launcher, recovery and hardware work remain outside that scope.
 records the owner's acceptance of the reviewed measurement contract and the
 provenance and public disclosure terms. Signed submission and merge precede
 separate PC-only implementation authorisation.
-Either ARM build requires independent implementation review, signed submission
+Either hosted ARM build requires independent implementation review, signed submission
 and merge, then fresh owner approval for one first manual dispatch at that
 exact merged SHA. Results require independent interpretation. Optimisation
 or a placement change requires a separate decision.
@@ -55,6 +55,16 @@ Only a verified owner dispatch and detached checkout permit an approved token.
 Use the bare fallback for pre-authorisation or unclassified failures. Signed
 submission and merge precede separate implementation authorisation. The first
 measurement consumed its approval.
+
+[Accepted ADR 0012](docs/decisions/0012-private-attribution-diagnostics.md)
+adds a private local diagnostic route. Submit and merge the signed ADR before
+seeking separate tooling authorisation. Review the tooling and exact environment
+and execution plan, then obtain explicit owner approval for one matched
+stock/selector ARM build in isolated Linux. Each additional pair needs its own
+approval. Only the owner and authorised Codex session may inspect the retained
+scratch outside the repository. Collector replay may read that same evidence
+repeatedly without recompilation. Agree cleanup separately. Keep local
+provenance distinct and preserve the hosted gates and public disclosure limits.
 
 ## Evidence and architecture
 

@@ -163,6 +163,18 @@ and merge precede separate PC-only implementation authorisation. The consumed
 measurement approval does not carry forward.
 [Attribution failure diagnostics](../docs/decisions/0011-attribution-failure-diagnostics.md)
 
+**Accepted ADR 0012 (R0-03/05, 30 November 2026).** The second hosted
+attribution run reported `evidence-withheld comparison` after journal replay.
+Neither attempt published an artifact or confirmed reproduction of the
+historical overflow. The owner accepted one separately approved matched build
+in isolated local Linux so the owner and authorised Codex session can diagnose
+the failure against retained private evidence. Read-only replay can use the
+same outputs repeatedly. Signed ADR submission and merge, separate tooling
+authorisation, review of the tooling and execution plan, and explicit build
+approval precede execution. Local results carry local provenance. Hosted
+publication and dispatch still follow ADRs 0010 and 0011.
+[Private attribution diagnostics](../docs/decisions/0012-private-attribution-diagnostics.md)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
@@ -171,7 +183,8 @@ IOS57 remain open. [Fakemote pending/ready helpers](https://github.com/xerpi/fak
 Architecture selection and further implementation require a separate decision.
 R0 remains open and the hardware recovery gate remains closed. Upstream
 build scripts remain outside R0 except for the measurements scoped by
-ADRs 0003, 0005, 0006 and 0007, with the selector amendments in 0008 and 0009.
+ADRs 0003, 0005, 0006 and 0007, the selector amendments in 0008 and 0009,
+and the attribution work scoped by ADRs 0010 through 0012.
 
 ### Exit criteria
 
