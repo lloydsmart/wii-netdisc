@@ -168,9 +168,11 @@ def link_digest(identities):
     return hashlib.sha256("\0".join(fields).encode("ascii")).hexdigest()
 
 
-def validate_prefix(rows):
+def validate_prefix(rows, *, local=False):
     from .experimental_dip_inspect import STOCK_ELF, STOCK_MAP
     order = ("approval", "inputs", "prepare", "control", "inspect", "patch", "probe", "inspect", "finished")
+    if local:
+        order = order[1:]  # Local approval is bound outside the measurement journal.
     stages = []
     identities = defaultdict(dict)
     artifacts = defaultdict(dict)
@@ -218,7 +220,7 @@ def validate_prefix(rows):
             continue
         require(not steps, "evidence after workflow footer")
         if kind == "private-digest" and v[:2] == ["prepare", "environment"]:
-            require(len(stages) >= 2 and verdict not in ("region-overflow", "linked-review-required"),
+            require("inputs" in stages and verdict not in ("region-overflow", "linked-review-required"),
                     "misplaced preparation environment")
             add(logs, ("prepare", "environment"), v[2])
             continue
@@ -230,7 +232,7 @@ def validate_prefix(rows):
             stages.append(stage)
             if stage != "approval":
                 require(not errors, "stage advanced after failure")
-            if stage == "inputs":
+            if stage == "inputs" and not local:
                 require(set(identities["runner"]) == set(direct.RUNNER) and "checkout" in identities["revision"],
                         "incomplete runner identity")
             elif stage == "prepare":

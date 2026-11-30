@@ -161,7 +161,11 @@ interpretation and a separate decision.
 Run `python3 -B -m unittest discover -s tests -p 'test_attribution_dip.py' -v`.
 The fixtures construct synthetic ELF tables, archives, traces, maps and a
 private journal in temporary directories. They simulate the tool queries
-at the subprocess boundary. The normal 60-second sizing discovery includes
+at the subprocess boundary. The normal 120-second sizing discovery includes
 this suite. Only a separately authorised hosted measurement can test
 reproduction of the real matched inputs. R0 remains open and the hardware
 recovery gate remains closed.
+
+The separate [private diagnostic procedure](private-attribution-diagnostics.md)
+covers the local build approval, proposed Docker commands and read-only replay
+under ADR 0012.

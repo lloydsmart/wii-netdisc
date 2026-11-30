@@ -90,7 +90,7 @@ def checked_extent(region, address, size, alignment=1, allow_empty=False):
         raise ValueError("extent outside linked region")
 
 
-def validate_journal(rows, policy=None):
+def validate_journal(rows, policy=None, *, local=False):
     policy = policy or sys.modules[__name__]
     from .experimental_dip_inspect import STOCK_ELF, STOCK_MAP, STOCK_SPAN
     data = defaultdict(list)
@@ -161,6 +161,8 @@ def validate_journal(rows, policy=None):
     interrupted = verdict is None
     linked = verdict == "linked-review-required"
     stages = ["approval", "inputs", "prepare", "control", "inspect", "patch", "probe"]
+    if local:
+        stages = stages[1:]
     if linked:
         stages += ["inspect", "finished"]
     if conclusive and data["stage"] != [(s,) for s in stages]:
@@ -208,7 +210,9 @@ def validate_journal(rows, policy=None):
             raise ValueError("range evidence outside failed probe")
         elif kind == "outcome" and conclusive and (stage != stages[-1] or (not linked and not claimed)):
             raise ValueError("premature conclusion")
-    if prefix_check:
+    if local:
+        prefix_check(rows, local=True)
+    elif prefix_check:
         prefix_check(rows)
     if not conclusive:
         return
@@ -219,16 +223,19 @@ def validate_journal(rows, policy=None):
         if Counter(data[kind]) != Counter(expected):
             raise ValueError("incomplete or contradictory " + kind)
 
-    workflow = [("provision", "success"), ("retrieve", "success"),
-                ("measure", "success" if linked else "failure")]
-    if interrupted:
-        # The workflow collector writes its footer after the measurement stops.
-        if data["workflow"] == [*workflow[:2], ("measure", "cancelled")]:
-            workflow[-1] = ("measure", "cancelled")
-        workflow = workflow[:len(data["workflow"])]
-    exact("workflow", workflow)
-    for kind, expected in (("runner", direct.RUNNER), ("revision", ("checkout", "d2x")),
-                           ("tool", ("gcc", "ld", "make", "python"))):
+    if local:
+        identities = (("revision", ("d2x",)),)
+    else:
+        workflow = [("provision", "success"), ("retrieve", "success"),
+                    ("measure", "success" if linked else "failure")]
+        if interrupted:
+            # The workflow collector writes its footer after the measurement stops.
+            if data["workflow"] == [*workflow[:2], ("measure", "cancelled")]:
+                workflow[-1] = ("measure", "cancelled")
+            workflow = workflow[:len(data["workflow"])]
+        exact("workflow", workflow)
+        identities = (("runner", direct.RUNNER), ("revision", ("checkout", "d2x")))
+    for kind, expected in (*identities, ("tool", ("gcc", "ld", "make", "python"))):
         if Counter(row[0] for row in data[kind]) != Counter(list(expected)):
             raise ValueError("missing or contradictory " + kind)
     exact("pin", list(policy.PINS.items()) + list(policy.INPUTS.items()))

@@ -84,7 +84,7 @@ deterministic fixture suite uses synthetic events and explicit clock samples.
 The native probe fixtures use the host GCC and Linux i386 process ABI with
 synthetic IOS calls. The selector fixture also requires the pinned public d2x
 source. It fetches to temporary scratch or accepts a verified archive through
-`SELECTOR_SOURCE_TAR`. CI retrieves the source before its 60-second combined
+`SELECTOR_SOURCE_TAR`. CI retrieves the source before its 120-second combined
 sizing test step. The same discovery pattern includes the synthetic attribution reader,
 paired witnesses and publication tests. [Attribution validation](research/selector-footprint-attribution.md)
 [Selector fixture inputs](research/experimental_selector/README.md#native-validation)
