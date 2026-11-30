@@ -69,8 +69,25 @@ verified extraction directories. The collector resolves each map archive
 reference against the files loaded from that link directory. Stock and
 selector may select different members when their callers explain the
 difference. A missing extraction witness leaves fresh equivalence unresolved.
-Private inspection replay stops at the last witnessed journal write. A later
-stage or verdict requires the preceding completed inventory.
+Replay follows the producer's write order through the last witnessed record.
+An artifact requires the preceding build-log digest. The DIP construction
+records bind the DIP invocations in their extraction directory. The separate
+`ordered-recipes` check also requires a complete canonical cios-lib trace.
+Unclassified compiler output can leave that check unresolved.
+
+If independent stock `nm` verification is unavailable, the collector checks
+the retained listing against its digest and replays its journal writes. It
+can publish the already verified stock control and spans. A conflicting
+successful reread withholds the file. A failed libgcc path query leaves
+runtime-dependent checks unresolved while preserving independently verified
+identities. Relocatable inventory replay uses the pinned `size -A` listing.
+Identical discard entries can leave individual sections unresolved.
+
+For a tentative COMMON definition, the reader checks whether the indexed
+member supplies a qualifying global data definition. Ambiguous resolution
+leaves fresh archive equivalence unresolved.
+[GNU BFD 2.20.1 archive scan](https://github.com/RTEMS/sourceware-mirror-binutils-gdb/blob/7f56ba6d9c7a2c4b27f54b3cabcb2524611937d3/bfd/elflink.c#L4997-L5018) ·
+[Member definition predicate](https://github.com/RTEMS/sourceware-mirror-binutils-gdb/blob/7f56ba6d9c7a2c4b27f54b3cabcb2524611937d3/bfd/elflink.c#L2925-L2964)
 
 ## Reading the artifact
 
@@ -79,9 +96,21 @@ The public artifact contains one freshly serialised regular file,
 retention. Signed-in users can download and retain it. The ADR specifies
 the exact twelve row layouts and dictionary. Source, commands, arbitrary
 names, map text, ELF and archive bytes, relocation sites and instruction
-data stay in disposable scratch. Publication failure can produce the fixed
-status `evidence-withheld`. A validated interruption can produce a short
-journal ending in an unresolved result.
+data stay in disposable scratch. A validated interruption can produce a short
+journal ending in an unresolved result. Each passing executable account
+requires contiguous slices through its own independently established high
+end. A one-sided account preserves that side's ledger. Signed subtraction
+requires both accounts to pass.
+
+When collection fails, the workflow emits one fixed log line. Following
+approved dispatch and detached-checkout verification, the possible lines are
+`evidence-withheld journal`, `evidence-withheld stock-replay`,
+`evidence-withheld selector-replay`, `evidence-withheld comparison` and
+`evidence-withheld publication`. Publication covers final validation, file
+creation and the readiness handoff. Pre-authorisation and unclassified
+failures use `evidence-withheld`. These lines identify an operation only.
+Run 46308888520 produced no artifact and its cause remains unknown.
+[ADR 0011](../docs/decisions/0011-attribution-failure-diagnostics.md)
 
 Read the final three result fields separately. For example,
 `different/pass/reproduced` means an actual archive differs from history,
@@ -132,7 +161,7 @@ interpretation and a separate decision.
 Run `python3 -B -m unittest discover -s tests -p 'test_attribution_dip.py' -v`.
 The fixtures construct synthetic ELF tables, archives, traces, maps and a
 private journal in temporary directories. They simulate the tool queries
-at the subprocess boundary. The normal 30-second sizing discovery includes
+at the subprocess boundary. The normal 60-second sizing discovery includes
 this suite. Only a separately authorised hosted measurement can test
 reproduction of the real matched inputs. R0 remains open and the hardware
 recovery gate remains closed.

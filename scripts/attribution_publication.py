@@ -3,7 +3,8 @@
 import json
 
 from .attribution_elf import ROLES, require
-from .attribution_map import CONTENTS, FUNCTIONS, OWNERS, difference
+from .attribution_map import CONTENTS, FUNCTIONS, OWNERS, account_cells, difference, union
+from . import experimental_dip_inspect as inspect
 from .attribution_reproduction import MEASURED
 from .experimental_dip_evidence import SHA, U32, choices, integer, matches, optional_u32, pattern
 
@@ -17,6 +18,18 @@ CHECKS = choices("""inputs stock-layout four-objects inventory stock-archive sel
     historical-placement stock-account selector-account""")
 PLACEMENT = choices("""inputs stock-layout four-objects inventory archive-members libgcc ordered-recipes
     selector-construction ordered-link selector-overflow selector-partial-map""")
+PREREQUISITES = {
+    "inputs": {"stock-layout"},
+    "four-objects": {"inputs"}, "inventory": {"four-objects"},
+    "stock-archive": {"inventory"}, "selector-archive": {"inventory"},
+    "stock-archive-reconstruction": {"stock-archive"}, "selector-archive-reconstruction": {"selector-archive"},
+    "ordered-recipes": {"inventory"}, "selector-construction": {"ordered-recipes"},
+    "selector-link-digest-history": {"selector-archive"}, "ordered-link": {"ordered-recipes", "selector-archive", "stock-archive"},
+    "selector-overflow": {"ordered-recipes"}, "selector-partial-map": {"selector-overflow"},
+    "archive-members": {"stock-archive", "selector-archive"}, "libgcc": {"archive-members"},
+    "historical-placement": {"selector-partial-map", "libgcc", "selector-link-digest-history"},
+    "stock-account": {"historical-placement"}, "selector-account": {"historical-placement"},
+}
 SCHEMA = {
     "run": [integer(1,1), {MEASURED}, pattern("[0-9a-f]{40}"), integer(1, 2**64-1), integer(1,1)],
     "check": [CHECKS, STATE],
@@ -74,62 +87,150 @@ def validate(rows):
         require(key not in seen)
         seen.add(key)
         if kind == "symbol":
+            require(v[3] > 0)
             require((v[4] is not None) == (v[5] == "reviewed") and (v[4] is None or v[4] in FUNCTIONS[v[1]]))
         if kind == "call-reloc":
             require((v[4] == "complete") == (v[5] is not None))
         if kind in ("symbol", "call-reloc", "place"):
             require(("section", *v[:3]) in seen)
         if kind == "section":
-            require(("object-id", *v[:2]) in seen)
+            require(v[2] > 0 and ("object-id", *v[:2]) in seen)
         if kind == "place":
             require(("output", v[0], v[4]) in seen and v[6] > 0)
         if kind == "slice":
             require(("span", v[0], "exe") in seen and v[2] > 0)
-    validate_ranges(rows)
     checks = {r[1]: r[2] for r in rows if r[0] == "check"}
-    result = rows[-1]
-    require(result == terminal(checks, result[1] == "limited", result[2] == "withheld"))
-    if checks.get("historical-placement") == "pass":
-        require(all(checks.get(k) == "pass" for k in PLACEMENT))
-        if checks.get("selector-archive") == "pass":
-            require(checks.get("selector-link-digest-history") == "pass")
-    if result[1] != "unresolved":
+    for name in checks:
+        require(PREREQUISITES.get(name, set()) <= checks.keys())
+    if "inputs" in checks:
+        require(checks.get("stock-layout") == "pass")
+    if checks.get("archive-members") == "pass" or checks.get("ordered-link") == "pass":
+        require(all(checks.get(s+"-archive") in ("pass", "mismatch") for s in SIDE))
+    if checks.get("selector-link-digest-history") == "pass":
+        require(checks.get("selector-archive") == "pass")
+    for name in ("selector-construction", "ordered-link"):
+        if checks.get(name) == "pass":
+            require(checks.get("ordered-recipes") == "pass")
+    if checks.get("inventory") == "pass":
+        require(checks.get("four-objects") == "pass")
+    if checks.get("four-objects") == "pass":
+        require(all(("object-id", s, o) in seen for s in SIDE for o in OBJECT))
+    controls = {r[1]: r[2] for r in rows if r[0] == "control"}
+    expected = {"original-elf": inspect.STOCK_ELF, "normalised-map": inspect.STOCK_MAP}
+    require(all(expected[k] == digest for k,digest in controls.items()))
+    if checks.get("stock-layout") == "pass":
+        require(controls == expected)
+    if "historical-placement" in checks:
+        states = [checks.get(k) for k in PLACEMENT]
+        derived = "mismatch" if "mismatch" in states else "pass" if all(s == "pass" for s in states) else "unresolved"
+        require(checks["historical-placement"] == derived)
+    if checks.get("historical-placement") == "pass" and checks.get("selector-archive") == "pass":
+        require(checks.get("selector-link-digest-history") == "pass")
+    validate_ranges(rows, checks)
+    if all(checks.get(s+"-account") == "pass" for s in SIDE):
         difference(rows, {"stock": 6708, "selector": 8932})
-    if result[1] == "reconciled":
-        require(not any(r[0] == "slice" and r[-1] == "residual" or r[0] == "section" and r[-1] == "unresolved"
-                        or r[0] == "call-reloc" and r[-2] != "complete" or r[0] == "symbol" and None in r[-2:]
-                        for r in rows))
+    require(rows[-1] == terminal(checks, coverage_limited(rows)))
     return rows
 
 
-def validate_ranges(rows):
+def coverage_limited(rows):
+    if any(r[0] == "slice" and r[-1] == "residual" or r[0] == "section" and r[-1] == "unresolved"
+           or r[0] == "call-reloc" and r[-2] != "complete" or r[0] == "symbol" and None in r[-2:]
+           for r in rows):
+        return True
+    roles = {tuple(r[1:5]) for r in rows if r[0] == "call-reloc"}
+    if any((*r[1:4], role) not in roles for r in rows
+           if r[0] == "section" and r[2] == "plugin" and r[4] in ("text", "init") for role in ROLES):
+        return True
+    # Even fully placed object payload can lack corroborated function ownership.
+    symbols = {}
+    for row in rows:
+        if row[0] == "symbol":
+            offset, size = row[-2:]
+            symbols.setdefault(tuple(row[1:4]), []).append((offset, offset+size))
+    outputs = {(r[1],r[2]): r[3] for r in rows if r[0] == "output"}
+    mapped = {}
+    data = [(r[1],r[2],r[2]+r[3]) for r in rows if r[0] == "slice" and r[-1] in ("embedded-data", "literal-pool")]
+    for tag, *v in rows:
+        if tag == "place":
+            side, obj, index, start, out, offset, size = v
+            address = outputs[side,out] + offset
+            mapped.setdefault((side,obj), []).append((address,address+size))
+            ranges = [*symbols.get((side,obj,index), ())]
+            ranges.extend((start+max(a,address)-address, start+min(b,address+size)-address)
+                          for s,a,b in data if s == side and a < address+size and address < b)
+            if not any(a <= start and start+size <= b for a,b in union(ranges)):
+                return True
+    mapped = {key: union(ranges) for key,ranges in mapped.items()}
+    for row in rows:
+        if row[0] == "slice" and row[4] in OBJECT:
+            _, side, offset, size, obj, _ = row
+            if not any(a <= offset and offset+size <= b for a,b in mapped.get((side,obj), ())):
+                return True
+    return False
+
+
+def validate_ranges(rows, checks):
     sections = {tuple(r[1:4]): r for r in rows if r[0] == "section"}
     outputs = {(r[1],r[2]): r for r in rows if r[0] == "output"}
     spans = {(r[1],r[2]): r[3] for r in rows if r[0] == "span"}
+    sizes = {"stock": inspect.STOCK_SPAN, "selector": {"exe": 8932, "ram": 246976}}
+    basis = {"stock": "stock-layout", "selector": "selector-overflow"}
+    for (side, region), length in spans.items():
+        require(checks.get(basis[side]) == "pass" and length == sizes[side][region])
+    for side in SIDE:
+        if checks.get(basis[side]) == "pass":
+            require(all((side, r) in spans for r in ("exe", "ram")))
+        if checks.get(side+"-account") == "pass":
+            require(checks.get("historical-placement") == "pass" and checks.get(basis[side]) == "pass")
+            require(all((side, out) in outputs for out in ("init", "text")))
+            init, text = outputs[side,"init"], outputs[side,"text"]
+            require(init[3:] == [0,20] and text[3:] == [32, spans[side,"exe"]-32])
+    slices = {}
+    output_ranges = {}
     symbol_ids = set()
     placed = {}
     destinations = {}
+    owners = {s: [(r[2], r[2]+r[3], r[4]) for r in rows if r[:2] == ["slice", s]] for s in SIDE}
     for tag, *v in rows:
         if tag == "output":
-            require(v[2] + v[3] <= spans.get((v[0], "exe"), 0))
+            require((v[0], "exe") in spans and v[2] + v[3] <= spans[v[0], "exe"])
+            output_ranges.setdefault(v[0], []).append((v[2], v[2]+v[3]))
         elif tag == "slice":
-            require(v[1] + v[2] <= spans[v[0], "exe"])
+            end = v[1]+v[2]
+            require(end <= spans[v[0], "exe"])
+            slices.setdefault(v[0], []).append((v[1], end))
+            inside = False
+            for (side, _), output in outputs.items():
+                if side == v[0]:
+                    stop = output[3]+output[4]
+                    require(not any(v[1] < edge < end for edge in (output[3], stop)))
+                    inside |= output[3] <= v[1] and end <= stop
+            if inside:
+                require(v[4] != "alignment-gap")
+            elif all((v[0], out) in outputs for out in ("init", "text")):
+                require(v[3:] in (["unknown", "residual"], ["linker", "alignment-gap"]))
         elif tag == "symbol":
             side, obj, index, number, _, _, offset, size = v
             key = (side, obj, number)
             require(key not in symbol_ids)
             symbol_ids.add(key)
-            require(offset is None or offset + (size or 0) <= sections[side,obj,index][5])
+            require((offset or 0) + (size or 0) <= sections[side,obj,index][5])
         elif tag == "place":
             side, obj, index, offset, output, relative, size = v
             section = sections[side,obj,index]
             require(section[-1] != "discarded" and offset + size <= section[5])
             require(relative + size <= outputs[side,output][4])
+            start = outputs[side,output][3]+relative
+            require(all(owner == obj for a,b,owner in owners[side] if a < start+size and start < b))
             placed.setdefault((side,obj,index), []).append((offset, offset+size))
             destinations.setdefault((side,output), []).append((relative, relative+size))
-    for ranges in [*placed.values(), *destinations.values()]:
+    for ranges in [*placed.values(), *destinations.values(), *output_ranges.values(), *slices.values()]:
         ranges.sort()
         require(all(b <= c for (_,b),(c,_) in zip(ranges, ranges[1:])))
+    for side in SIDE:
+        if checks.get(side+"-account") == "pass":
+            account_cells(rows, side, spans[side, "exe"])
     for key, section in sections.items():
         if section[-1] == "placed":
             require(sum(b-a for a,b in placed.get(key, ())) == section[5])
