@@ -175,6 +175,14 @@ approval precede execution. Local results carry local provenance. Hosted
 publication and dispatch still follow ADRs 0010 and 0011.
 [Private attribution diagnostics](../docs/decisions/0012-private-attribution-diagnostics.md)
 
+**Local attribution and placement review (R0-03/05, 30 November 2026).**
+The owner-reported local pair reproduced both historical placements with zero
+executable residual. The optimisation assessment remains uncertain. The two-page
+ownership review supports a static rebalance experiment. The owner accepted
+the measurement and disclosure terms of [ADR 0013](../docs/decisions/0013-dip-rebalance-sizing.md).
+Implementation, preparation and execution each require separate approval.
+Original IOS57 mapping and lifetime remain open. [Placement findings](selector-footprint-attribution.md#local-result-and-placement-follow-up)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on

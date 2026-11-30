@@ -21,6 +21,7 @@ Acceptance records an explicit owner decision, not an agent's confidence.
 | [0010](0010-selector-footprint-attribution.md) | Accepted | Check historical archive identity and map-level placement separately, then attribute stock and attempted selector executable spans |
 | [0011](0011-attribution-failure-diagnostics.md) | Accepted | Five fixed workflow-log diagnostics for whole-file attribution failure |
 | [0012](0012-private-attribution-diagnostics.md) | Accepted | One separately approved private local attribution build and repeated read-only inspection of its retained evidence |
+| [0013](0013-dip-rebalance-sizing.md) | Accepted | One local matched sizing experiment with a one-page DIP rebalance on the complete selector |
 
 Technical architecture is still proposed. Create a new ADR when the feasibility
 research can support a concrete decision.
