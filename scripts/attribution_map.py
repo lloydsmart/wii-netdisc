@@ -40,6 +40,12 @@ class Contribution:
         return self.path == "linker stubs" and (self.name in (".glue_7", ".glue_7t", ".vfp11_veneer")
                                                 or self.name.endswith(".stub"))
 
+    @property
+    def empty_interworking_stub(self):
+        # GNU ld reports address zero for these unused ARM/Thumb stubs in .text.
+        return (self.output == ".text" and self.path == "linker stubs" and self.name in (".glue_7", ".glue_7t")
+                and self.address == 0 and self.size == 0 and self.size_before_relaxing is None and self.input_size_known)
+
 
 class LinkMap:
     def __init__(self, raw):
@@ -175,7 +181,7 @@ class LinkMap:
         # Every parsed extent must fit its output. Only independently supported
         # placements and explicit fills establish occupied ranges.
         entries = [(r.output[1:], r.address, r.size, r in placements)
-                   for r in self.inputs if r.output.startswith(".")]
+                   for r in self.inputs if r.output.startswith(".") and not r.empty_interworking_stub]
         entries.extend((out, start, size, True) for out, start, size in self.fills if size)
         seen = defaultdict(list)
         for out, start, size, placed in entries:
