@@ -27,10 +27,18 @@ class Contribution:
     size: int
     path: str
     size_before_relaxing: int | None = None
+    input_size_known: bool = True
 
     @property
     def input_size(self):
+        if not self.input_size_known:
+            return None
         return self.size if self.size_before_relaxing is None else self.size_before_relaxing
+
+    @property
+    def linker_veneer(self):
+        return self.path == "linker stubs" and (self.name in (".glue_7", ".glue_7t", ".vfp11_veneer")
+                                                or self.name.endswith(".stub"))
 
 
 class LinkMap:
@@ -47,43 +55,58 @@ class LinkMap:
         self.common_locations = []
         self.loads = []
         self.extractions = []
+        self.uninterpreted_lines = set()
         context = pending = None
         extract = r"(\S+\([^()]+\))\s+(\S+)\s+\(([^()\s]+)\)"
         entry = r"\s+(\S+)\s+(0x[\da-fA-F]+)\s+(0x[\da-fA-F]+)\s+(.+?)\s*"
         member_spelling = re.compile(r"(?:^|\s)[^()\s*]+(?:\.a\(|\([^()\s]+\.o\))")
         last_input_line = None
         common_owner = None
-        for number, line in enumerate(raw.splitlines()):
+        for number, line in enumerate(raw.splitlines(), 1):
             if common_owner is not None:
                 location = re.fullmatch(r"\s+(0x[\da-fA-F]+)\s+(\S+)\s*", line)
                 if location:
                     self.common_locations.append((common_owner, location[2], int(location[1], 16)))
                     continue
                 common_owner = None
-            if context == "archive" and pending is not None:
-                continuation = re.fullmatch(extract, pending + " " + line.strip())
-                if not continuation or not line[:1].isspace():
-                    raise Unresolved("incomplete archive extraction record")
-                self.extractions.append(continuation.groups())
+            if pending is not None:
+                # A broken continuation cannot consume the next header or record.
+                if context == "common" and not line.strip():
+                    continue
+                pending_line, name = pending
                 pending = None
-                continue
+                if context == "archive":
+                    continuation = re.fullmatch(extract, name + " " + line.strip())
+                    if continuation and line[:1].isspace():
+                        self.extractions.append(continuation.groups())
+                        continue
+                    self.uninterpreted_lines.add(pending_line)
+                elif context == "common":
+                    allocation = re.fullmatch(r"\s+(0x[\da-fA-F]+)\s+(\S+)\s*", line)
+                    if allocation:
+                        self.common_allocations.append((allocation[2], name, int(allocation[1], 16)))
+                        continue
+                    self.uninterpreted_lines.add(pending_line)
+                elif re.match(r"^\s+0x[\da-fA-F]+\s+", line):
+                    line = " " + name + " " + line.strip()
+                else:
+                    self.uninterpreted_lines.add(pending_line)
             if "size before relaxing" in line:
                 original = re.fullmatch(r"\s+(0x[\da-fA-F]+)\s+\(size before relaxing\)\s*", line)
                 if original is None or last_input_line != number - 1:
-                    raise Unresolved("unattached map relaxation annotation")
-                self.inputs[-1] = replace(self.inputs[-1], size_before_relaxing=int(original[1], 16))
+                    self.uninterpreted_lines.add(number)
+                    if last_input_line == number - 1:
+                        self.inputs[-1] = replace(self.inputs[-1], input_size_known=False)
+                else:
+                    self.inputs[-1] = replace(self.inputs[-1], size_before_relaxing=int(original[1], 16))
                 continue
             if line.startswith("Archive member included"):
                 context = "archive"
             elif line == "Allocating common symbols":
                 context = "common"
             elif line in ("Discarded input sections", "There are no discarded input sections"):
-                if context == "common" and pending is not None:
-                    raise Unresolved("unfinished common allocation")
                 context = "discarded"
             elif line == "Memory Configuration":
-                if context == "common" and pending is not None:
-                    raise Unresolved("unfinished common allocation")
                 context = None
             elif line == "Linker script and memory map":
                 context = "layout"
@@ -96,31 +119,25 @@ class LinkMap:
                 if match:
                     self.extractions.append(match.groups())
                 elif re.fullmatch(r"\S+\([^()]+\)", line.rstrip()):
-                    pending = line.rstrip()
+                    pending = (number, line.rstrip())
                 else:
-                    raise Unresolved("unrecognised extraction record")
+                    self.uninterpreted_lines.add(number)
             elif context == "common":
                 if not line.strip() or re.fullmatch(r"Common symbol\s+size\s+file\s*", line):
                     continue
-                if pending is None and re.fullmatch(r"[^\s]+", line):
-                    pending = line
+                if re.fullmatch(r"[^\s]+", line):
+                    pending = (number, line)
                     continue
-                allocation = re.fullmatch(r"\s*(\S+)\s+(0x[\da-fA-F]+)\s+(\S+)\s*",
-                                          (pending or "") + line)
+                allocation = re.fullmatch(r"\s*(\S+)\s+(0x[\da-fA-F]+)\s+(\S+)\s*", line)
                 if allocation is None:
-                    raise Unresolved("unsupported common allocation table entry")
-                self.common_allocations.append((allocation[3], allocation[1], int(allocation[2], 16)))
-                pending = None
+                    self.uninterpreted_lines.add(number)
+                else:
+                    self.common_allocations.append((allocation[3], allocation[1], int(allocation[2], 16)))
             elif line.startswith("."):
                 context = line.split()[0]
-                pending = None
             elif context and (context.startswith(".") or context == "discarded"):
-                if pending:
-                    if re.match(r"^\s+0x[\da-fA-F]+\s+0x", line):
-                        line = " " + pending + " " + line.strip()
-                    pending = None
                 if re.fullmatch(r" [\w.$-]+", line):
-                    pending = line.strip()
+                    pending = (number, line.strip())
                     continue
                 m = re.fullmatch(entry, line)
                 if m:
@@ -131,16 +148,45 @@ class LinkMap:
                         if name == "COMMON":
                             common_owner = path
                         continue
-                if member_spelling.search(line):
-                    raise Unresolved("unrecognised archive contribution")
-                fill = re.fullmatch(r" \*fill\*\s+(0x[\da-f]+)\s+(0x[\da-f]+)(?:\s+\S+)?\s*", line)
+                if member_spelling.search(line) or re.match(r"^\s+(?:\.[\w.$-]+|COMMON)\s+\S", line):
+                    self.uninterpreted_lines.add(number)
+                    continue
+                fill = re.fullmatch(r" \*fill\*\s+(0x[\da-fA-F]+)\s+(0x[\da-fA-F]+)(?:\s+\S+)?\s*", line)
+                if not fill and line.lstrip().startswith("*fill*") and context in (".init", ".text", ".bss"):
+                    self.uninterpreted_lines.add(number)
                 if fill and context in (".init", ".text"):
                     self.fills.append((context[1:], int(fill[1], 16), int(fill[2], 16)))
                 if fill and context == ".bss":
                     self.bss_fills.append((int(fill[1], 16), int(fill[2], 16)))
-        if context == "archive" and pending is not None:
-            raise Unresolved("incomplete archive extraction record")
-        require(len(self.inputs) == len(set(self.inputs)))
+        if pending is not None:
+            self.uninterpreted_lines.add(pending[0])
+        self.check_unique_placements()
+
+    def require_complete(self):
+        if self.uninterpreted_lines:
+            raise Unresolved("incomplete linker map interpretation")
+
+    def check_unique_placements(self):
+        positive = [row for row in self.inputs if row.output != "discarded"]
+        require(len(positive) == len(set(positive)))
+        require(all(row.address == 0 for row in self.inputs if row.output == "discarded"))
+
+    def check_output_ranges(self, placements):
+        # Every parsed extent must fit its output. Only independently supported
+        # placements and explicit fills establish occupied ranges.
+        entries = [(r.output[1:], r.address, r.size, r in placements)
+                   for r in self.inputs if r.output.startswith(".")]
+        entries.extend((out, start, size, True) for out, start, size in self.fills if size)
+        seen = defaultdict(list)
+        for out, start, size, placed in entries:
+            if out in self.outputs:
+                lo, hi = self.outputs[out]
+                require(lo <= start <= start + size <= hi)
+                if size and placed:
+                    seen[out].append((start, start + size))
+        for ranges in seen.values():
+            ranges.sort()
+            require(all(b <= c for (_, b), (c, _) in zip(ranges, ranges[1:])))
 
 
 def family(name):
@@ -216,8 +262,53 @@ def stock_crosscheck(obj, index, linked, address, output):
                         s.value & 1 == sym.value & 1 for i,s in matches))
 
 
+def validate_contributions(link_map, objects, member_paths):
+    """Check proven extents and section assignments, retaining archive inventory mismatches."""
+    indices = defaultdict(list)
+    for path, obj in objects.items():
+        for i, section in enumerate(obj.sections):
+            indices[path, section.name, section.size].append(i)
+    section_names = {(path, name) for path, name, _ in indices}
+    claims = defaultdict(list)
+    placements = set()
+    members_consistent = True
+    for row in link_map.inputs:
+        key = row.path, row.name, row.input_size
+        member = row.path in member_paths
+        if member and row.name == "COMMON":
+            continue  # COMMON has a separate allocation and alignment witness in RAM.
+        if key in indices:
+            claims[key].append(row)
+            placements.add(row)
+        elif member and ((row.path, row.name) not in section_names or row.input_size is not None):
+            # Name absence is decisive even when the pre-relaxation size is unreadable.
+            members_consistent = False
+        elif row.linker_veneer:
+            placements.add(row)
+    link_map.check_output_ranges(placements)
+    for key, rows in claims.items():
+        matches = indices[key]
+        if len(rows) > len(matches):
+            require(key[0] in member_paths)
+            members_consistent = False
+        addresses = [r.address for r in rows if r.output != "discarded" and r.size and r.size_before_relaxing is None]
+        if addresses:
+            alignments = [objects[key[0]].sections[i].align or 1 for i in matches]
+            require(all(a & (a-1) == 0 for a in alignments))
+            # Power-of-two alignment makes the eligible sets nested. Restricted
+            # placements must fit distinct compatible candidates. Unrestricted
+            # placements only consume inventory, which was checked above.
+            eligible = sorted(sum(address % a == 0 for a in alignments) for address in addresses)
+            require(all(count == len(matches) or count >= n for n, count in enumerate(eligible, 1)))
+    return indices, members_consistent
+
+
 def account(side, link_map, objects, owners, linked=None):
-    """objects contains loose inputs and positively selected members keyed by exact map spelling."""
+    """objects contains loose inputs and positively selected members keyed by verified input identity."""
+    member_paths = {path for path in objects if owners[path] in ("cios-lib", "libgcc")}
+    indices, members_consistent = validate_contributions(link_map, objects, member_paths)
+    require(members_consistent)
+    link_map.require_complete()
     rows = []
     limited = False
     targets = CallTargets(objects.values())
@@ -226,27 +317,20 @@ def account(side, link_map, objects, owners, linked=None):
     relaxed = set()
     discards = set()
     alignment = defaultdict(list)
-    seen = defaultdict(list)
     for out, (lo, hi) in link_map.outputs.items():
         rows.append(["output", side, out, lo - ORIGIN, hi - lo])
     for row in link_map.inputs:
         out = row.output.removeprefix(".")
         if out not in link_map.outputs and out != "discarded":
             continue
-        if out != "discarded":
-            lo, hi = link_map.outputs[out]
-            require(lo <= row.address <= row.address + row.size <= hi)
-            if row.size:
-                seen[out].append((row.address, row.address + row.size))
         obj = objects.get(row.path)
         if obj is None:
             # BFD appends .stub to its associated section's name. The map must also
             # identify the synthetic owner and put this extent in executable output.
-            stub = row.name in (".glue_7", ".glue_7t", ".vfp11_veneer") or row.name.endswith(".stub")
-            if row.path == "linker stubs" and stub and out in link_map.outputs and row.size:
+            if row.linker_veneer and out in link_map.outputs and row.size:
                 parts[out].append((row.address, row.address + row.size, "linker", "veneer"))
             continue
-        matches = [i for i, s in enumerate(obj.sections) if s.name == row.name and s.size == row.input_size]
+        matches = indices.get((row.path, row.name, row.input_size), ())
         if len(matches) != 1:
             if matches and row.size and out in link_map.outputs:
                 # The file and output bytes are known even when its same-named input sections tie.
@@ -255,7 +339,6 @@ def account(side, link_map, objects, owners, linked=None):
             continue
         index, = matches
         key = row.path, index
-        require(key not in relaxed and key not in discards and not placements[key])
         if out == "discarded":
             require(row.address == 0)
             discards.add(key)
@@ -276,7 +359,6 @@ def account(side, link_map, objects, owners, linked=None):
         owner = owners[row.path]
         sec = obj.sections[index]
         alignment[out].append(sec.align)
-        require(not sec.align or not sec.align & (sec.align - 1) and row.address % sec.align == 0)
         cursor = 0
         for a, b, content in content_ranges(obj, index, row.address) if sec.executable else ():
             if cursor < a:
@@ -319,10 +401,6 @@ def account(side, link_map, objects, owners, linked=None):
     for out, a, n in link_map.fills:
         if n:
             parts[out].append((a, a+n, "linker", "fill"))
-            seen[out].append((a, a+n))
-    for entries in seen.values():
-        ordered = sorted(entries)
-        require(all(previous[1] <= current[0] for previous, current in zip(ordered, ordered[1:])))
     previous = ORIGIN
     for out, (lo, hi) in sorted(link_map.outputs.items(), key=lambda item: item[1]):
         if previous < lo:
@@ -353,18 +431,22 @@ def account(side, link_map, objects, owners, linked=None):
     return rows, limited
 
 
-def difference(rows, spans):
-    cells = defaultdict(Counter)
-    for side, span in spans.items():
-        end = 0
-        for tag, *v in rows:
-            if tag != "slice" or v[0] != side:
-                continue
+def account_cells(rows, side, span):
+    cells = Counter()
+    end = 0
+    for tag, *v in rows:
+        if tag == "slice" and v[0] == side:
             _, offset, size, owner, content = v
             require(offset == end and size > 0)
-            cells[side][owner, content] += size
+            cells[owner, content] += size
             end += size
-        require(end == span)
+    require(end == span)
+    return cells
+
+
+def difference(rows, spans):
+    require(all(["check", s+"-account", "pass"] in rows for s in ("stock", "selector")))
+    cells = {s: account_cells(rows, s, n) for s,n in spans.items()}
     delta = {(o, c): cells["selector"][o,c] - cells["stock"][o,c] for o in OWNERS for c in CONTENTS}
     require(sum(delta.values()) == spans["selector"] - spans["stock"])
     return delta, {s: sum(n for (_, c), n in cells[s].items() if c == "residual") for s in spans}

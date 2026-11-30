@@ -107,8 +107,17 @@ jobs:
           RETRIEVE: ${{ steps.retrieve.outcome }}
           MEASURE: ${{ steps.build_pair.outcome }}
         run: |
-          if ! python3 -B -m scripts.selector_footprint_attribution collect >"$RUNNER_TEMP/attribution-collect.log" 2>&1; then
-            echo evidence-withheld
+          if { python3 -B -m scripts.selector_footprint_attribution collect >"$RUNNER_TEMP/attribution-collect.log" 2>&1; } 2>/dev/null; then
+            exit 0
+          else
+            case $? in
+              20) echo 'evidence-withheld journal' ;;
+              21) echo 'evidence-withheld stock-replay' ;;
+              22) echo 'evidence-withheld selector-replay' ;;
+              23) echo 'evidence-withheld comparison' ;;
+              24) echo 'evidence-withheld publication' ;;
+              *)  echo 'evidence-withheld' ;;
+            esac
             exit 1
           fi
 

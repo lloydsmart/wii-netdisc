@@ -7,7 +7,14 @@ from pathlib import PurePosixPath
 import re
 import struct
 
-from .attribution_elf import Elf, Unresolved, extent, require
+from .attribution_elf import Elf, ElfSections, EvidenceError, Unresolved, extent, require
+
+
+def archive_name(data):
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise Unresolved("unsupported private archive name") from exc
 
 
 @dataclass
@@ -30,7 +37,7 @@ class Archive:
             for field, pattern in ((header[16:28], rb"[0-9]* *"), (header[28:34], rb"[0-9]* *"),
                                    (header[34:40], rb"[0-9]* *"), (header[40:48], rb"[0-7]* *")):
                 require(re.fullmatch(pattern, field))
-            name = header[:16].decode("ascii").rstrip()
+            name = archive_name(header[:16]).rstrip()
             length = int(header[48:58])
             payload = extent(data, pos + 60, length)
             if name == "/":
@@ -45,7 +52,7 @@ class Archive:
                     require(0 <= start < len(long_names) and (not start or long_names[start-1:start] == b"\n"))
                     stop = long_names.find(b"/\n", start)
                     require(stop > start)
-                    name = long_names[start:stop].decode("ascii")
+                    name = archive_name(long_names[start:stop])
                 else:
                     require(name.endswith("/"))
                     name = name[:-1]
@@ -62,7 +69,7 @@ class Archive:
         require(len(names) > count and all(names[:count]) and not any(names[count:]))
         headers = {m.header: i for i, m in enumerate(self.members)}
         require(all(offset in headers for offset, in offsets))
-        self.index = [(name.decode("ascii"), headers[offset]) for name, (offset,) in zip(names, offsets)]
+        self.index = [(archive_name(name), headers[offset]) for name, (offset,) in zip(names, offsets)]
 
     def verify_index(self, objects):
         expected = [(name, i) for i, elf in enumerate(objects) for name in elf.definitions]
@@ -81,8 +88,11 @@ class Archive:
         return [(m.name, m.data) for m in self.members], self.index
 
 
+MEMBER_REFERENCE = re.compile(r"([^()\s]+)\(([^()\s/]+)\)")
+
+
 def archive_member(path):
-    match = re.fullmatch(r"([^()\s]+)\(([^()\s/]+)\)", path)
+    match = MEMBER_REFERENCE.fullmatch(path)
     if match:
         return match.groups()
     if "(" in path or ")" in path or path.endswith(".a"):
@@ -90,67 +100,125 @@ def archive_member(path):
     return None
 
 
-def resolve_link_loads(link_map, directory, object_names, archives):
-    """Bind every LOAD to its ordered input file and return the same resolver for map entries."""
-    inputs = {name: directory/name for name in object_names} | archives
-    identities = {}
-    for name, path in inputs.items():
-        stat = path.stat()
-        identity = stat.st_dev, stat.st_ino
-        if identity in identities:
-            raise Unresolved("ambiguous file identity in ordered link")
-        identities[identity] = name
+class LinkInputs:
+    """Identify each available input independently of the complete ordered LOAD check."""
+    def __init__(self, directory, object_names, archives, spellings, *, runtime_known):
+        self.directory = directory
+        self.archives = archives
+        inputs = {name: directory/name for name in object_names} | archives
+        self.expected = list(inputs)
+        identities = defaultdict(list)
+        for name, path in inputs.items():
+            identity = self.file_id(path)
+            if identity is not None:
+                identities[identity].append(name)
+        self.names = {identity: names[0] for identity, names in identities.items() if len(names) == 1}
+        self.identified = set(self.names.values())
+        self.exhaustive = runtime_known and len(self.names) == len(inputs)
+        self.load_ids = [self.file_id(directory/spelling) for spelling in spellings]
+        self.known_loads = [self.names[i] for i in self.load_ids if i in self.names]
+        self.loaded = set(self.known_loads)
 
-    def input_name(spelling):
-        stat = (directory/spelling).stat()
-        identity = stat.st_dev, stat.st_ino
-        require(identity in identities)
-        return identities[identity]
+    @staticmethod
+    def file_id(path):
+        try:
+            stat = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return stat.st_dev, stat.st_ino
 
-    loads = [input_name(n) for n in link_map.loads]
-    require(len(set(loads)) == len(loads))
-    if set(loads) != set(inputs):
-        raise Unresolved("missing loaded input")
-    require(loads == list(inputs))
+    def input_name(self, spelling, *, allow_unknown=False):
+        identity = self.file_id(self.directory/spelling)
+        if identity in self.names:
+            return self.names[identity]
+        if allow_unknown:
+            return spelling
+        if identity is None or not self.exhaustive:
+            raise Unresolved("missing or ambiguous input identity")
+        raise EvidenceError("file outside the verified input identities")
 
-    return input_name
+    def verify_order(self):
+        # Missing entries cannot explain a duplicate or reversal among known entries.
+        require(self.known_loads == [name for name in self.expected if name in self.loaded])
+        if not self.exhaustive:
+            raise Unresolved("incomplete expected input identities")
+        require(all(i is None or i in self.names for i in self.load_ids))
+        if None in self.load_ids or self.known_loads != self.expected:
+            raise Unresolved("missing loaded input")
+        return True
 
 
 def bind_archive_references(link_map, input_name, archives):
-    """Canonicalise every archive record before inspecting either archive's members."""
-    def member_name(pair):
-        library, member = pair
-        name = input_name(library)
-        require(name in archives)
-        return f"{name}({member})"
-
-    def owner(path):
-        pair = archive_member(path)
-        return member_name(pair) if pair else input_name(path)
+    """Bind known file identities without requiring every archive reference to be interpretable."""
+    def canonical(path):
+        member = MEMBER_REFERENCE.fullmatch(path)
+        if member:
+            library = input_name(member[1], allow_unknown=True)
+            return f"{library}({member[2]})" if library in archives else path
+        return input_name(path, allow_unknown=True)
 
     bound = copy(link_map)
-    bound.common_allocations = [(owner(p), name, size) for p, name, size in link_map.common_allocations]
-    bound.common_locations = [(owner(p), name, addr) for p, name, addr in link_map.common_locations]
-    bound.extractions = []
-    for target, caller, symbol in link_map.extractions:
-        selected = archive_member(target)
-        if selected is None:
-            raise Unresolved("missing archive extraction identity")
-        parent = archive_member(caller)
-        caller = member_name(parent) if parent else input_name(caller)
-        bound.extractions.append((member_name(selected), caller, symbol))
-
-    bound.inputs = []
-    for row in link_map.inputs:
-        member = archive_member(row.path)
-        if member:
-            row = replace(row, path=member_name(member))
-        elif row.path.endswith(".o"):
-            # Loose contributions use the same keys as their verified link arguments.
-            row = replace(row, path=input_name(row.path))
-        bound.inputs.append(row)
-    require(len(bound.inputs) == len(set(bound.inputs)))
+    bound.inputs = [replace(row, path=canonical(row.path)) if row.path != "linker stubs" else row
+                    for row in link_map.inputs]
+    bound.extractions = [(canonical(target), canonical(caller), symbol)
+                         for target, caller, symbol in link_map.extractions]
+    bound.common_allocations = [(canonical(p), name, size) for p, name, size in link_map.common_allocations]
+    bound.common_locations = [(canonical(p), name, addr) for p, name, addr in link_map.common_locations]
     return bound
+
+
+def verify_archive_references(bound, input_name, archives):
+    """Interpret the bound references after checking the map for duplicate placements."""
+    references = [(target, "target") for target, _, _ in bound.extractions]
+    references.extend((caller, "owner") for _, caller, _ in bound.extractions)
+    references.extend((p, "owner") for p, _, _ in bound.common_allocations + bound.common_locations)
+    references.extend((row.path, "placement") for row in bound.inputs)
+    complete = True
+    for path, role in references:
+        try:
+            pair = archive_member(path)
+            if pair:
+                require(input_name(pair[0]) in archives)
+            elif role == "target":
+                complete = False
+            elif role == "owner" or path.endswith(".o"):
+                input_name(path)
+        except Unresolved:
+            complete = False
+    if not complete:
+        raise Unresolved("incomplete archive references")
+    return True
+
+
+def contributing_members(link_map, library, archive):
+    """Keep verified section tables and check contributing member payloads before selection."""
+    names = set()
+    for row in link_map.inputs:
+        member = MEMBER_REFERENCE.fullmatch(row.path)
+        if member and member[1] == library:
+            names.add(member[2])
+    members = defaultdict(list)
+    for member in archive.members:
+        members[member.name].append(member)
+    tables = {}
+    consistent = True
+    for name in names:
+        if name not in members:
+            consistent = False
+            continue
+        if len(members[name]) != 1:
+            continue
+        try:
+            table = ElfSections(members[name][0].data)
+            tables[f"{library}({name})"] = table
+            # A malformed symbol or relocation payload still contradicts the
+            # archive check, including when incomplete selection cannot inspect it.
+            Elf(table)
+        except Unresolved:
+            continue  # The selection check still requires interpretable evidence for this member.
+        except EvidenceError:
+            consistent = False
+    return consistent, tables
 
 
 def verify_common_allocations(link_map, roots, selected, libraries):
@@ -219,6 +287,7 @@ def verify_common_allocations(link_map, roots, selected, libraries):
 
 def selection_evidence(link_map, objects, libraries):
     """Consume all archive extractions and contributions in link order, across both archives."""
+    link_map.require_complete()
     roots = dict(objects)
     selected = {}
     available = {name for obj in roots.values() for name in obj.definitions}
@@ -226,8 +295,42 @@ def selection_evidence(link_map, objects, libraries):
     order = {name: index for index, name in enumerate(names)}
     last_archive = 0
 
+    def common_callers(name):
+        return {p for p, obj in roots.items() for s in obj.symbols
+                if s.name == name and s.binding == 1 and s.section == 0xfff2}
+
+    def common_target(archive, choices, name):
+        # binutils 2.20.1 bfd/elflink.c, elf_link_add_archive_symbols:
+        # a COMMON hash entry triggers a member search for a global data
+        # definition. An index entry alone can designate another tentative.
+        for i in choices:
+            candidates = [s for s in Elf(archive.members[i].data).symbols
+                          if s.name == name and s.binding in (1, 2) and s.section]
+            require(candidates)
+            if len(candidates) != 1:
+                raise Unresolved("ambiguous archive definition")
+            symbol, = candidates
+            if symbol.binding == 2 or symbol.section == 0xfff2 or symbol.kind in (2, 13):
+                continue
+            if symbol.kind not in (0, 1):
+                raise Unresolved("unsupported common resolution")
+            return i
+        return None
+
+    def has_strong_definition(name):
+        # bfd/linker.c link_action at 7f56ba6d9c7a2c4b27f54b3cabcb2524611937d3
+        # keeps COMMON when combined with a weak definition in either input order.
+        return any(s.name == name and s.binding == 1 and s.section not in (0, 0xfff2)
+                   for obj in roots.values() for s in obj.symbols)
+
+    resolved_commons = set()
+
     def finish_scan(archive):
         pending = set().union(*(obj.undefined for obj in roots.values())) - available
+        for name in {n for n, _ in archive.index if n in available}:
+            if common_callers(name) and not has_strong_definition(name):
+                if common_target(archive, [i for n,i in archive.index if n == name], name) is not None:
+                    raise Unresolved("missing extraction witness for tentative common")
         if any(name in pending for name, _ in archive.index):
             raise Unresolved("missing extraction witness for unresolved symbol")
 
@@ -244,14 +347,28 @@ def selection_evidence(link_map, objects, libraries):
         require(target not in roots)
         archive = libraries[pair[0]]
         choices = [i for n, i in archive.index if n == symbol]
-        require(choices and archive.members[choices[0]].name == pair[1])
+        require(choices and any(archive.members[i].name == pair[1] for i in choices))
+        callers = common_callers(symbol)
+        if callers:
+            if len(callers) != 1 or has_strong_definition(symbol):
+                raise Unresolved("ambiguous tentative definition")
+            require(caller in callers)
+            index = common_target(archive, choices, symbol)
+            require(index is not None)
+            resolved_commons.add(symbol)
+        else:
+            require(symbol in roots[caller].undefined and symbol not in available)
+            index = choices[0]
+        require(archive.members[index].name == pair[1])
         if sum(m.name == pair[1] for m in archive.members) != 1:
             raise Unresolved("ambiguous archive occurrence")
-        obj = Elf(archive.members[choices[0]].data)
-        require(symbol in roots[caller].undefined and symbol in obj.definitions and symbol not in available)
+        obj = Elf(archive.members[index].data)
+        require(symbol in obj.definitions)
         roots[target] = selected[target] = obj
         available.update(obj.definitions)
 
+    require(not any(name in resolved_commons for _, name, _ in
+                    link_map.common_allocations + link_map.common_locations))
     verify_common_allocations(link_map, roots, selected, libraries)
     represented = set()
     for row in link_map.inputs:

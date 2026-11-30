@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import tarfile
 from types import SimpleNamespace
@@ -50,9 +51,21 @@ class Witness:
         self.rows.append(list(fields))
 
 
-def identity(path):
-    require(path.is_file() and path.resolve() == path)
-    return path.stat().st_size, stock.digest(path)
+def regular_file(path, parents):
+    # A collection reads a frozen extraction. Resolve shared directory
+    # components once per inventory, and lstat every individual leaf.
+    parent = path.parent
+    if parent not in parents:
+        require(parent.resolve() == parent)
+        parents.add(parent)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode))
+    return info
+
+
+def identity(path, parents=None):
+    info = regular_file(path, set() if parents is None else parents)
+    return info.st_size, stock.digest(path)
 
 
 def reference():
@@ -67,7 +80,8 @@ def reference():
 
 
 def inventory(root):
-    return {str(p.relative_to(root)): identity(p) for p in root.rglob("*.o")}
+    parents = set()
+    return {str(p.relative_to(root)): identity(p, parents) for p in root.rglob("*.o")}
 
 
 def source_inputs(work):
@@ -75,6 +89,10 @@ def source_inputs(work):
     require(stock.digest(selector.FIXTURE/"integration.patch") == selector.PINS["integration.patch"])
     require(stock.digest(work/"probe/integration.patch") == selector.PINS["integration.patch"])
     observed = set()
+    parents = set()
+    dip = "source/dip-plugin/"
+    preimages = {dip+n: digest for n,digest in selector.PREIMAGES.items()}
+    postimages = {dip+n: digest for n,digest in selector.PATCHED.items()}
     with tarfile.open(work/"inputs.tar", "r:") as source:
         for entry in source:
             if entry.isdir():
@@ -83,13 +101,12 @@ def source_inputs(work):
             digest = hashlib.sha256(source.extractfile(entry).read()).hexdigest()
             for side in SIDES.values():
                 path = work/side/entry.name
-                expected = selector.PATCHED.get(path.name, digest) if (
-                    side == "probe" and str(Path(entry.name).parent) == "source/dip-plugin") else digest
-                require(identity(path)[1] == expected)
-            if entry.name in {"source/dip-plugin/"+n for n in selector.PREIMAGES}:
-                require(digest == selector.PREIMAGES[Path(entry.name).name])
-                observed.add(Path(entry.name).name)
-    require(observed == set(selector.PREIMAGES))
+                expected = postimages.get(entry.name, digest) if side == "probe" else digest
+                require(identity(path, parents)[1] == expected)
+            if entry.name in preimages:
+                require(digest == preimages[entry.name])
+                observed.add(entry.name)
+    require(observed == preimages.keys())
 
 
 def lib_recipe(toolchain):
@@ -105,11 +122,19 @@ def lib_recipe(toolchain):
     return vectors
 
 
+def command_words(line):
+    # Plain recipe vectors contain no quoting. Preserve shlex's handling
+    # of every other spelling, including empty quoted arguments.
+    if re.fullmatch(r"[a-zA-Z0-9_./,=+ \t-]+", line):
+        return line.split()
+    return shlex.split(line)
+
+
 def final_link_positions(lines, toolchain):
     driver = str(toolchain/"bin/arm-eabi-gcc")
     tail = [driver, *ARCH, "-nostartfiles", "-nostdlib", "-Wl,-T,link.ld,-Map,dip-plugin.map",
             "-Wl,--gc-sections", "-Wl,-static", *OBJECTS, LIB, "-lgcc", "-o", "dip-plugin.elf.orig"]
-    return [i for i,l in enumerate(lines) if l.startswith(driver+" ") and shlex.split(l) == tail]
+    return [i for i,l in enumerate(lines) if l.startswith(driver+" ") and command_words(l) == tail]
 
 
 def make_directory_body(lines, cwd):
@@ -120,6 +145,10 @@ def make_directory_body(lines, cwd):
     body = lines[1:-1]
     require(not any(re.match(r"^make(?:\[\d+\])?: (?:Entering|Leaving) directory", line) for line in body))
     return body
+
+
+def load_spellings(path):
+    return [os.fsdecode(line[5:].strip()) for line in path.read_bytes().splitlines() if line.startswith(b"LOAD ")]
 
 
 def actual_archive(root, toolchain, trace):
@@ -135,18 +164,25 @@ def actual_archive(root, toolchain, trace):
         raise Unresolved("unconfirmed archive link directory") from exc
     path = root/stock.LIB
     require((cwd/LIB).resolve() == path)
-    raw = (root/stock.DIP.with_suffix(".map")).read_text()
-    loads = (cwd/line[5:].strip() for line in raw.splitlines() if line.startswith("LOAD "))
+    loads = (cwd/name for name in load_spellings(root/stock.DIP.with_suffix(".map")))
     if sum(p.is_file() and p.samefile(path) for p in loads) != 1:
         raise Unresolved("unconfirmed mapped archive path")
     return identity(path)
 
 
-def ordered_trace(root, toolchain, log, failed):
-    lines = log.splitlines()
+def recipe_frames(root, lines):
     require(lines.count(LIB_START) == lines.count(DIP_START) == 1)
     start, dip = lines.index(LIB_START), lines.index(DIP_START)
-    require(start < dip and start and lines[start-1] == "$ g++ stripios_src/main.cpp -o stripios")
+    require(start < dip)
+    lib_body = make_directory_body(lines[start+1:dip], root/stock.LIB.parent)
+    make_directory_body(lines[dip+1:], root/stock.DIP.parent)
+    return start, lib_body
+
+
+def ordered_trace(root, toolchain, log, failed):
+    lines = log.splitlines()
+    start, lib_body = recipe_frames(root, lines)
+    require(start and lines[start-1] == "$ g++ stripios_src/main.cpp -o stripios")
     # Earlier records cover extraction, fixture hashes and the host converter only.
     extraction = "$ tar -xf " + str(root.parent/"inputs.tar")
     patch_prefix = "$ git apply --no-index --unidiff-zero --whitespace=error "
@@ -162,13 +198,12 @@ def ordered_trace(root, toolchain, log, failed):
             require(root.name == "probe" and re.fullmatch(r"[0-9a-f]{64}  /[^\n]+ \(\d+ bytes\)", line))
     require(commands == preamble)
     lib_dir, dip_dir = root/stock.LIB.parent, root/stock.DIP.parent
-    lib_body = make_directory_body(lines[start+1:dip], lib_dir)
-    make_directory_body(lines[dip+1:], dip_dir)
     banners = set()
     for name in [*LIB_ORDER, "cios-lib.a"]:
         action = "AR" if name.endswith(".a") else "CC"
         banners.update((f'echo -e " {action}\\t{name}"', f" {action}\t{name}", f"-e  {action}\t{name}"))
     observed = []
+    ancillary = False
     for line in lib_body:
         if (not line.strip() or line in banners or selector.make_message(line) or
                 re.fullmatch(r"Makefile:\d+: update target 'libwbfs/[\w.-]+' due to: [\w./ +\-]+", line)):
@@ -178,11 +213,17 @@ def ordered_trace(root, toolchain, log, failed):
         # GCC 4.5 also emits context for warnings from the pinned sources.
         if re.fullmatch(r"[\w./-]+\.c: (?:In function '[\w.$]+'|At top level):", line):
             continue
-        observed.append(shlex.split(line))
+        if not line.startswith(str(toolchain/"bin")+"/"):
+            # Unknown compiler context cannot certify a complete canonical trace.
+            ancillary = True
+            continue
+        observed.append(command_words(line))
     require(observed == lib_recipe(toolchain))
     driver = str(toolchain/"bin/arm-eabi-gcc")
     links = final_link_positions(lines, toolchain)
-    require(len(links) == 1 and selector.dip_compile_trace(driver, lines, links[0], tuple(OBJECTS), failed))
+    require(len(links) == 1)
+    if root.name == "control":
+        require(selector.dip_compile_trace(driver, lines, links[0], tuple(OBJECTS), failed))
     # The vectors above fix the relative operands. Bind their sources, products and
     # linker script to the same scratch files used for the independent identity checks.
     paths = [lib_dir/argv[-1] for argv in observed[:-1]]
@@ -191,11 +232,15 @@ def ordered_trace(root, toolchain, log, failed):
     paths.extend(root/name for name in selector.LINK_INPUTS)
     paths.extend((lib_dir/"Makefile", dip_dir/"Makefile", dip_dir/"link.ld", dip_dir/"dip-plugin.map",
                   root/"stripios_src/main.cpp", root/"stripios"))
-    require(all(path.resolve() == path and path.is_file() for path in paths))
+    parents = set()
+    for path in paths:
+        regular_file(path, parents)
     if not failed:
         require(lines[links[0]+1:].count("../../stripios dip-plugin.elf.orig dip-plugin.elf") == 1)
     sink = Witness(selector if root.name == "probe" else SimpleNamespace(ARTIFACTS=selector.ARTIFACTS))
     require(paired.complete_link(root, toolchain, tuple(OBJECTS), log, sink, failed))
+    if ancillary:
+        raise Unresolved("unclassified output in library trace")
     return sink.rows
 
 
@@ -240,7 +285,9 @@ def distribution_digest(archive, members, toolchain, path):
         else:
             require(not current.is_symlink())
     require(current == path.resolve(strict=True))
-    entry = members[str(current.relative_to(toolchain.parent))]
+    relative = str(current.relative_to(toolchain.parent))
+    require(relative in members)
+    entry = members[relative]
     require(entry.isfile() or entry.islnk())
     with archive.extractfile(entry) as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
@@ -254,6 +301,16 @@ def resolve_tools(work, distribution, directories):
            "TMPDIR": str(work), "SOURCE_DATE_EPOCH": stock.EPOCH}
     driver = toolchain/"bin/arm-eabi-gcc"
     programs = [toolchain/("bin/arm-eabi-"+name) for name in ("gcc", "ar", "nm", "size", "as", "ld", "readelf")]
+
+    def query(argv, cwd=None):
+        try:
+            output = subprocess.check_output(argv, cwd=cwd, env=env, text=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise Unresolved("toolchain query unavailable") from exc
+        if not output.strip():
+            raise Unresolved("toolchain query returned no observation")
+        return output
+
     with tarfile.open(distribution, "r:gz") as archive:
         members = {m.name.removeprefix("./"): m for m in archive.getmembers()}
         verified = set()
@@ -266,7 +323,7 @@ def resolve_tools(work, distribution, directories):
         for program in programs:
             verify(program)
         for name in ("cc1", "collect2", "as", "ld"):
-            resolved = subprocess.check_output([driver, "-print-prog-name="+name], env=env, text=True).strip()
+            resolved = query([driver, "-print-prog-name="+name]).strip()
             path = Path(resolved)
             candidates = ([toolchain/"libexec/gcc/arm-eabi/4.5.1"/name] if name in ("cc1","collect2") else
                           [toolchain/"bin"/("arm-eabi-"+name), toolchain/"arm-eabi/bin"/name])
@@ -274,11 +331,15 @@ def resolve_tools(work, distribution, directories):
             verify(path)
         for program, version in ((driver, "arm-eabi-gcc (devkitARM release 32) 4.5.1"),
                                  (toolchain/"bin/arm-eabi-ld", "GNU ld (GNU Binutils) 2.20.1.20100303")):
-            require(subprocess.check_output([program, "--version"], env=env, text=True).splitlines()[0] == version)
+            require(query([program, "--version"]).splitlines()[0] == version)
         runtimes = {}
         for side, directory in directories.items():
-            name = subprocess.check_output([driver, *ARCH, "-print-libgcc-file-name"], cwd=directory,
-                                           env=env, text=True).strip()
+            try:
+                name = query([driver, *ARCH, "-print-libgcc-file-name"], cwd=directory).strip()
+            except Unresolved:
+                continue
             path = Path(name)
+            if not path.is_absolute() or len(name.splitlines()) != 1:
+                continue
             runtimes[side] = (path, distribution_digest(archive, members, toolchain, path))
     return runtimes

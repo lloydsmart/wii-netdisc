@@ -1,5 +1,6 @@
 """Owner-gated ADR 0010 build entry and restricted, read-only evidence collector."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,11 @@ import tarfile
 from . import attribution_reproduction as repro
 from . import experimental_dip_inspect as inspect
 from . import experimental_selector as selector
-from .attribution_archive import Archive, archive_member, bind_archive_references, resolve_link_loads, selection_evidence
-from .attribution_elf import Elf, EvidenceError, Unresolved, require
-from .attribution_map import LinkMap, account, difference
-from .attribution_publication import PLACEMENT, publish, terminal
+from .attribution_archive import (Archive, LinkInputs, archive_member, bind_archive_references,
+                                  contributing_members, selection_evidence, verify_archive_references)
+from .attribution_elf import Elf, ElfSections, EvidenceError, Unresolved, require
+from .attribution_map import LinkMap, account, account_cells, validate_contributions
+from .attribution_publication import PLACEMENT, coverage_limited, publish, terminal
 from .attribution_reproduction import SIDES, Witness, identity
 from .dip_footprint import plain_text
 
@@ -24,6 +26,26 @@ WORKFLOW = "selector-footprint-attribution.yml"
 HISTORICAL_TOOLS = "/home/runner/work/_temp/dip-sizing/devkitARM"
 MAP = stock.DIP.with_suffix(".map")
 ORIGINAL = stock.DIP.with_suffix(".elf.orig")
+
+
+# Reserved process exit statuses for the workflow's fixed-line failure handler.
+JOURNAL, STOCK_REPLAY, SELECTOR_REPLAY, COMPARISON, PUBLICATION = range(20, 25)
+
+
+class CollectionFailure(ValueError):
+    def __init__(self, status):
+        super().__init__("collection stopped")
+        self.status = status
+
+
+@contextmanager
+def operation(status):
+    try:
+        yield
+    except CollectionFailure:
+        raise
+    except (KeyError, tarfile.TarError, *stock.ERRORS) as exc:
+        raise CollectionFailure(status) from exc
 
 
 def checkout(env):
@@ -38,6 +60,7 @@ def private_rows(path, steps, env):
     require(path.resolve() == path and path.is_file() and path.stat().st_size <= 16*1024**2)
     rows = [json.loads(line) for line in plain_text(path.read_bytes()).splitlines()]
     footer = [["workflow", k, steps[k]] for k in ("provision", "retrieve", "measure")]
+    require(all(type(r) is list and r for r in rows))
     if any(r[0] == "workflow" for r in rows):
         require(rows[-3:] == footer)
     else:
@@ -53,20 +76,32 @@ def private_rows(path, steps, env):
     return rows
 
 
+def listing_tool(toolchain, name):
+    distribution = toolchain.parent.parent/"dip-sizing-inputs/r32.tar.gz"
+    require(stock.digest(distribution) == stock.R32_HASH)
+    tool = toolchain/("bin/arm-eabi-" + name)
+    with tarfile.open(distribution, "r:gz") as archive:
+        members = {m.name.removeprefix("./"): m for m in archive.getmembers()}
+        require(repro.distribution_digest(archive, members, toolchain, tool) == stock.digest(tool))
+    return tool
+
+
 def private_listing(root, toolchain, label, args, elf, sink):
     require(root.name == "control" and label == "symbols" and args == ["nm", "-nS"])
     path = root.parent/"control-symbols.txt"
     _, digest = identity(path)
-    distribution = toolchain.parent.parent/"dip-sizing-inputs/r32.tar.gz"
-    require(stock.digest(distribution) == stock.R32_HASH)
-    nm = toolchain/"bin/arm-eabi-nm"
-    with tarfile.open(distribution, "r:gz") as archive:
-        members = {m.name.removeprefix("./"): m for m in archive.getmembers()}
-        require(repro.distribution_digest(archive, members, toolchain, nm) == stock.digest(nm))
-    fresh = subprocess.check_output([nm, "-nS", elf], stderr=subprocess.PIPE)
-    require(fresh == path.read_bytes())
+    recorded = path.read_bytes()
+    try:
+        nm = listing_tool(toolchain, "nm")
+        fresh = subprocess.check_output([nm, "-nS", elf], stderr=subprocess.PIPE)
+    except (OSError, subprocess.CalledProcessError):
+        # Replay the producer's remaining writes against its digest-bound bytes.
+        # The independent symbol checkpoint was unavailable at this boundary.
+        sink.listing_verified = False
+    else:
+        require(fresh == recorded)
     sink.write("private-digest", "control", "symbols", digest)
-    return fresh.decode("ascii")
+    return recorded.decode("ascii")
 
 
 class EndOfPrefix(Exception):
@@ -80,6 +115,7 @@ class JournalReplay:
         self.observed = observed
         self.complete = complete
         self.position = 0
+        self.listing_verified = True
 
     def write(self, *fields):
         require(self.position < len(self.observed) and list(fields) == self.observed[self.position])
@@ -91,14 +127,56 @@ class JournalReplay:
         require(self.position == len(self.observed))
 
 
-def replay_stock_inspection(rows, work):
-    inspected = {"section", "region", "load", "gap", "fill", "symbol", "dependency"}
-    observed = [r for r in rows if r[0] in inspected or r[:2] in (["check", "stock-elf"], ["check", "map-normalised"])
-                or r[:3] == ["private-digest", "control", "symbols"]]
-    mismatch = ["outcome", "control-mismatch"] in rows
-    complete = ["stage", "patch"] in rows or mismatch
-    if not observed and not complete:
+def replay_stock_build(rows, work):
+    marker = ["stage", "control"]
+    if marker not in rows:
         return
+    events = rows[rows.index(marker)+1:]
+    stop = next((i for i,r in enumerate(events) if r[0] == "stage"), len(events))
+    inspecting = events[stop:stop+1] == [["stage", "inspect"]]
+    outer = ["diagnostic", "validation", "inspect", 0, "error", "validation-failed"]
+    observed = split_failure(events[:stop], outer, "invalid-evidence")
+    if not observed and not inspecting:
+        return
+    replay = JournalReplay(observed, inspecting)
+    root, log = work/"control", work/"control.log"
+    try:
+        repro.paired.build_records("control", root, log, replay)
+        trace = log.read_text(errors="replace")
+        if any(r[:2] == ["build", "control"] for r in observed) or inspecting:
+            require(not re.search(r"^make(?:\[\d+\])?: \*\*\*", trace, re.M))
+            require(all((root/n).is_file() for n in selector.ARTIFACTS))
+            replay.write("build", "control", "recipes-completed")
+            replay.write("build", "control", "original-linked")
+        else:
+            repro.paired.finish(work, replay, repro.paired.build_outcome(trace))
+    except EndOfPrefix:
+        pass
+    replay.finish()
+
+
+def replay_stock_inspection(rows, work):
+    marker = ["stage", "inspect"]
+    if marker not in rows:
+        return True
+    events = rows[rows.index(marker)+1:]
+    end = next((i for i,r in enumerate(events) if r[0] == "stage"), len(events))
+    batch = events[:end]
+    digest_record = ["private-digest", "control", "inspection"]
+    mismatch = any(r[:3] == digest_record for r in batch)
+    error = ["diagnostic", "validation", "inspect", 0, "error", "validation-failed"]
+    if mismatch:
+        stop = next(i for i,r in enumerate(batch) if r[:3] == digest_record)
+        tail = batch[stop+1:]
+        if tail:
+            require(tail[0] == error)
+            split_failure(tail, error, "control-mismatch")
+        observed = batch[:stop]
+    else:
+        observed = split_failure(batch, error, "invalid-evidence")
+    complete = ["stage", "patch"] in events or mismatch
+    if not observed and not complete:
+        return True
     replay = JournalReplay(observed, complete)
     try:
         inspect.inspect(work/"control", work/"devkitARM", replay, listing_reader=private_listing)
@@ -109,31 +187,34 @@ def replay_stock_inspection(rows, work):
     else:
         require(not mismatch)
     replay.finish()
+    return replay.listing_verified
 
 
 def replay_partial_objects(root, replay):
+    size = None
     for name in selector.OBJECTS:
         path = root/DIP/name
         if not path.is_file():
             continue
-        # size -A either returns the whole listing for one object or raises
-        # before its first section is recorded.
         if replay.observed[replay.position][:3] == ["private-digest", "probe", "inspection"]:
             return False
-        for section in Elf(path.read_bytes()).sections[1:]:
-            if section.kind in (2, 3, 4, 9) or not re.fullmatch(r"[.\w]+", section.name):
-                continue
+        if size is None:
+            size = listing_tool(root.parent/"devkitARM", "size")
+        # The measured producer consumes the SysV-format BFD listing. Its
+        # section view is distinct from the ELF section-header table.
+        report = subprocess.check_output([size, "-A", path], text=True, stderr=subprocess.PIPE)
+        for section, count in re.findall(r"^([.\w]+)\s+(\d+)\s+\d+\s*$", report, re.M):
             family = next((n for n in selector.direct.SECTIONS | {".comment", ".ARM.attributes"}
-                           if section.name == n or section.name.startswith(n+".")), "other")
-            replay.write("object", name, family, section.size)
+                           if section == n or section.startswith(n+".")), "other")
+            replay.write("object", name, family, int(count))
     return True
 
 
 def replay_probe(rows, work):
     marker = ["stage", "probe"]
     if marker not in rows:
-        return False
-    events = [r for r in rows[rows.index(marker)+1:] if r[0] != "workflow"]
+        return
+    events = rows[rows.index(marker)+1:]
     validation_error = ["diagnostic", "validation", "inspect", 0, "error", "validation-failed"]
     inspection = ["private-digest", "probe", "inspection"]
     if validation_error in events:
@@ -141,12 +222,9 @@ def replay_probe(rows, work):
         if not stop or events[stop-1][:3] != inspection:
             # main() caught an exceptional stop outside the local inspection handler.
             # It can only append its failure footer to the genuine prefix.
-            tail = events[stop+1:]
-            require(len(tail) <= 2 and (not tail or tail[0][:3] == ["private-digest", "prepare", "environment"]))
-            require(len(tail) < 2 or tail[1] == ["outcome", "invalid-evidence"])
-            events = events[:stop]
+            events = split_failure(events, validation_error, "invalid-evidence")
     if not events:
-        return False
+        return
 
     replay = JournalReplay(events, complete=False)
     root, log = work/"probe", work/"probe.log"
@@ -163,10 +241,10 @@ def replay_probe(rows, work):
             # A failure before the link legitimately produces no construction records.
             # If complete_link would write them, they are mandatory even when the
             # offered journal starts its overflow inspection immediately instead.
-            verified = repro.paired.complete_link(root, toolchain, tuple(repro.OBJECTS), trace, Witness(), failed)
-            if verified:
-                for row in repro.ordered_trace(root, toolchain, trace, failed):
-                    replay.write(*row)
+            # Bind any affirmed relative construction operands to this extraction.
+            if any(r[:3] == ["private-digest", "probe", selector.OBJECTS[0]] for r in events):
+                repro.recipe_frames(root, trace.splitlines())
+            verified = repro.paired.complete_link(root, toolchain, tuple(repro.OBJECTS), trace, replay, failed)
 
         if failed:
             outcome = repro.paired.build_outcome(trace)
@@ -197,15 +275,65 @@ def replay_probe(rows, work):
     except EndOfPrefix:
         pass
     replay.finish()
-    return verified
 
 
-def verify_private(rows, work, inputs):
+def split_failure(events, diagnostic, outcome):
+    """The outer producer handler may append only this footer to a genuine prefix."""
+    if diagnostic not in events:
+        return events
+    stop = events.index(diagnostic)
+    tail = events[stop+1:]
+    require(len(tail) <= 2 and (not tail or tail[0][:3] == ["private-digest", "prepare", "environment"]))
+    require(len(tail) < 2 or tail[1] == ["outcome", outcome])
+    return events[:stop]
+
+
+def verify_setup(rows):
+    sequence = [["stage", "approval"], ["revision", "checkout"],
+                *[["runner", field] for field in ("image", "version", "run", "attempt", "uid")],
+                ["stage", "inputs"], ["pin", "integration.patch"], ["stage", "prepare"],
+                ["revision", "d2x"], ["check", "source-tar"], ["check", "r32"],
+                *[["tool", name] for name in ("gcc", "ld", "make", "python")]]
+    for stage in ("inputs", "prepare"):
+        diagnostic = ["diagnostic", "validation", stage, 0, "error", "validation-failed"]
+        if diagnostic in rows:
+            rows = split_failure(rows, diagnostic, "input-error")
+            require([r[1] for r in rows if r[0] == "stage"][-1] == stage)
+    require([r[:2] for r in rows] == sequence[:len(rows)])
+
+
+def replay_patch(rows, work):
+    if not rows:
+        return
+    require(rows[0] == ["stage", "patch"])
+    advanced = ["stage", "probe"] in rows
+    events = rows[1:rows.index(["stage", "probe"])] if advanced else rows[1:]
+    outer = ["diagnostic", "validation", "inspect", 0, "error", "validation-failed"]
+    events = split_failure(events, outer, "invalid-evidence")
+    pins = ["stock/"+DIP+n for n in selector.PREIMAGES] + list(selector.PINS) + [DIP+n for n in selector.PATCHED]
+    end = next((i for i,r in enumerate(events) if r[0] != "pin"), len(events))
+    require([r[1] for r in events[:end]] == pins[:end])
+    if advanced:
+        require(end == len(events) == len(pins))
+    elif end < len(events):
+        replay = JournalReplay(events[end:], False)
+        try:
+            repro.paired.build_records("probe", work/"probe", work/"probe.log", replay)
+            replay.write("diagnostic", "validation", "integration.patch", 0, "error", "validation-failed")
+            repro.paired.finish(work, replay, "patch-error")
+        except EndOfPrefix:
+            pass
+        replay.finish()
+
+
+def verify_record_files(rows, work, inputs):
     """Check each affirmative private checkpoint, including prefixes which stop mid-inspection."""
+    parents = set()
     for tag, *v in rows:
         if tag == "artifact":
-            run, path, size, digest = v
-            require(identity(work/run/path) == (size, digest))
+            run, name, _, _ = v
+            path = work/run/name
+            repro.regular_file(path, parents)
         elif tag == "pin":
             name, digest = v
             if name == "integration.patch":
@@ -220,13 +348,12 @@ def verify_private(rows, work, inputs):
             paths = {"build-log": run+".log", "environment": "preparation.log", "symbols": run+"-symbols.txt",
                      "inspection": "inspection.log"}
             if name in paths:
-                require(identity(work/paths[name])[1] == digest)
-            elif name == "link-inputs":
-                require(selector.link_digest({n: identity(work/run/n) for n in selector.LINK_INPUTS}) == digest)
-            elif name in selector.OBJECTS:
-                require(selector.construction_digest(name, identity(work/run/DIP/name)[1]) == digest)
+                path = work/paths[name]
+                require(path.resolve() == path)
+                if name in ("environment", "inspection"):
+                    require(stock.digest(path) == digest)
             else:
-                raise EvidenceError("unexpected private listing")
+                require(name in (*selector.OBJECTS, "link-inputs"))
         elif tag == "check" and v[0] in ("source-tar", "r32"):
             require(identity(work/"inputs.tar" if v[0] == "source-tar" else inputs/"r32.tar.gz")[1] == v[1])
         elif tag == "revision" and v[0] == "d2x":
@@ -237,20 +364,45 @@ def verify_private(rows, work, inputs):
             prefix = {"gcc": "arm-eabi-gcc (devkitARM release 32)", "ld": "GNU ld (GNU Binutils)",
                       "make": "GNU Make", "python": "Python"}[v[0]]
             require(prefix+" "+v[1] in (work/"preparation.log").read_text().splitlines())
-    replay_stock_inspection(rows, work)
-    for run in SIDES.values():
-        if ["build", run, "recipes-completed"] in rows:
-            require((work/run/ORIGINAL).is_file() and (work/run/stock.DIP.with_suffix(".elf")).is_file())
-    stage = None
-    for row in rows:
-        if row[0] == "stage":
-            stage = row[1]
-        if row[0] == "diagnostic" and row[1] in ("compile", "assembler", "link") and row[-1] != "unsupported-overflow":
-            run = "probe" if stage in ("patch", "probe") else "control"
-            observed = repro.paired.diagnostics((work/(run+".log")).read_text(), selector.DIAG_FILES)
-            require(tuple(row[1:]) in observed)
-    return replay_probe(rows, work)
 
+def verify_private(rows, work, inputs):
+    rows = [r for r in rows if r[0] != "workflow"]
+    control = rows.index(["stage", "control"]) if ["stage", "control"] in rows else len(rows)
+    patch = rows.index(["stage", "patch"]) if ["stage", "patch"] in rows else len(rows)
+    with operation(JOURNAL):
+        verify_setup(rows[:control])
+        verify_record_files(rows[:control], work, inputs)
+    with operation(STOCK_REPLAY):
+        verify_record_files(rows[control:patch], work, inputs)
+        replay_stock_build(rows, work)
+        nm_verified = replay_stock_inspection(rows, work)
+    with operation(SELECTOR_REPLAY):
+        verify_record_files(rows[patch:], work, inputs)
+        replay_patch(rows[patch:], work)
+        replay_probe(rows, work)
+    return nm_verified
+
+
+def check_state(operation, *args):
+    try:
+        return "pass" if operation(*args) else "mismatch"
+    except (FileNotFoundError, Unresolved):
+        return "unresolved"
+    except (EvidenceError, inspect.ControlMismatch):
+        return "mismatch"
+
+
+def all_pass(states):
+    """Combine independently evaluated requirements of the same affirmative check."""
+    if "mismatch" in states:
+        return False
+    if "unresolved" in states:
+        raise Unresolved("incomplete comparison evidence")
+    return True
+
+
+def both_sides(operation):
+    return all_pass([check_state(operation, side) for side in SIDES])
 
 
 class Comparison:
@@ -259,27 +411,48 @@ class Comparison:
         self.checks = {}
         self.limited = False
 
-    def check(self, name, operation):
+    def record(self, name, state):
         require(name not in self.checks)
-        try:
-            result = operation()
-            state = "pass" if result else "mismatch"
-        except (FileNotFoundError, KeyError, Unresolved):
-            state = "unresolved"
-        except ValueError:
-            state = "mismatch"
         self.checks[name] = state
         self.rows.append(["check", name, state])
         return state == "pass"
 
+    def check(self, name, operation):
+        return self.record(name, check_state(operation))
+
     def finish(self):
-        return [*self.rows, terminal(self.checks, self.limited)]
+        return [*self.rows, terminal(self.checks, self.limited or coverage_limited(self.rows))]
 
 
 def compare(temp, rows, run):
-    c = Comparison(run)
     work, inputs = temp/"dip-sizing", temp/"dip-sizing-inputs"
-    verified_probe_trace = verify_private(rows, work, inputs)
+    nm_verified = verify_private(rows, work, inputs)
+    with operation(COMPARISON):
+        return reproduce(work, inputs, rows, run, nm_verified)
+
+
+def read_placement_inputs(root, inputs):
+    try:
+        link_map = LinkMap(plain_text((root/MAP).read_bytes()))
+        bound = bind_archive_references(link_map, inputs.input_name, inputs.archives)
+        bound.check_unique_placements()
+        tables = {}
+        dip = {}
+        for name in repro.OBJECTS:
+            if name in inputs.identified:
+                try:
+                    tables[name] = ElfSections((root/DIP/name).read_bytes())
+                    dip[name] = Elf(tables[name])
+                except (FileNotFoundError, Unresolved):
+                    continue
+    except EvidenceError as exc:
+        raise CollectionFailure(COMPARISON) from exc
+
+    return bound, tables, dip
+
+
+def reproduce(work, inputs, rows, run, nm_verified):
+    c = Comparison(run)
     roots = {s: work/r for s,r in SIDES.items()}
     stages = [r[1] for r in rows if r[0] == "stage"]
     for check, slot, digest in (("stock-elf", "original-elf", inspect.STOCK_ELF),
@@ -295,7 +468,7 @@ def compare(temp, rows, run):
             return size == 84587
         if c.check("stock-layout", control):
             c.rows.extend(["span", "stock", k, n] for k,n in inspect.STOCK_SPAN.items())
-    if "probe" not in stages:
+    if not nm_verified or "probe" not in stages:
         return c.finish()
     tools = {}
     def check_inputs():
@@ -335,14 +508,19 @@ def compare(temp, rows, run):
             c.check(side+"-archive-reconstruction", lambda: identity(copy) == repro.ARCHIVES[side])
         if side in actual:
             digest[side] = selector.link_digest({**inv[side], str(stock.LIB): actual[side]})
-    def recipes():
-        repro.ordered_trace(roots["stock"], work/"devkitARM", logs["stock"], failed=False)
-        return verified_probe_trace
-    c.check("ordered-recipes", recipes)
-    c.check("selector-construction", lambda: c.checks["ordered-recipes"] == "pass" and
-            all(selector.construction_digest(n, inv["selector"][DIP+n][1]) == expected and
+    def recipes(side):
+        failed = side == "selector" and not (roots[side]/ORIGINAL).is_file()
+        repro.ordered_trace(roots[side], work/"devkitARM", logs[side], failed)
+        return True
+
+    recipes_pass = c.check("ordered-recipes", lambda: both_sides(recipes))
+    if recipes_pass:
+        c.check("selector-construction", lambda: all(selector.construction_digest(n, inv["selector"][DIP+n][1]) == expected and
                 ["private-digest", "probe", n, expected] in rows for n,expected in repro.CONSTRUCTION.items()))
-    c.check("selector-link-digest-history", lambda: digest["selector"] == repro.HISTORICAL_LINK)
+    if "selector" in digest:
+        c.check("selector-link-digest-history", lambda: digest["selector"] == repro.HISTORICAL_LINK)
+    else:
+        c.record("selector-link-digest-history", "unresolved")
     if ["outcome", "region-overflow"] not in rows:
         return c.finish()
     c.check("selector-overflow", lambda: bool(repro.historical_overflow(logs["selector"], roots["selector"]/MAP)))
@@ -350,67 +528,100 @@ def compare(temp, rows, run):
         c.rows.extend([["span", "selector", "exe", 8932], ["span", "selector", "ram", 246976]])
     c.check("selector-partial-map", lambda: identity(roots["selector"]/MAP) == repro.PARTIAL_MAP and
             str(work/"devkitARM") == HISTORICAL_TOOLS)
-    maps = {}
+    link_inputs, load_states, runtime_states = {}, {}, {}
     for side, root in roots.items():
+        paths = {repro.LIB: root/stock.LIB}
+        runtime_states[side] = "unresolved"
+        if side in tools:
+            runtime, expected = tools[side]
+            paths[str(runtime)] = runtime
+            runtime_states[side] = check_state(lambda: stock.digest(runtime) == expected)
         try:
-            maps[side] = LinkMap(plain_text((root/MAP).read_bytes()))
-        except Unresolved:
-            continue
-    def archives_for(side):
-        if side not in actual:
-            raise Unresolved("archive identity unconfirmed at the final link")
-        path, _ = tools[side]
-        return {repro.LIB: roots[side]/stock.LIB, str(path): path}
+            spellings = repro.load_spellings(root/MAP)
+        except FileNotFoundError:
+            spellings = []
+        link_inputs[side] = LinkInputs(root/DIP, repro.OBJECTS, paths, spellings, runtime_known=side in tools)
+        load_states[side] = check_state(link_inputs[side].verify_order)
 
-    def links():
-        for s in roots:
-            resolve_link_loads(maps[s], roots[s]/DIP, repro.OBJECTS, archives_for(s))
-            private_inputs = {r[2]: (r[3], r[4]) for r in rows if r[:2] == ["artifact", SIDES[s]]}
-            require(selector.link_digest(private_inputs) == digest[s])
-            if historical is not None and actual[s] == repro.ARCHIVES[s] and inv[s] == historical[s]:
-                require(digest[s] == selector.link_digest({**historical[s], str(stock.LIB): repro.ARCHIVES[s]}))
-                if s == "selector":
-                    require(digest[s] == repro.HISTORICAL_LINK)
-        return c.checks["ordered-recipes"] == "pass" and ["private-digest", "probe", "link-inputs", digest["selector"]] in rows
-    c.check("ordered-link", links)
-    objects, owners, keys = {}, {}, {}
-    for side, root in roots.items():
-        objects[side] = {n: Elf((root/DIP/n).read_bytes()) for n in repro.OBJECTS}
-        owners[side] = {n: n[:-2] if n in selector.OBJECTS else "other-dip" for n in repro.OBJECTS}
+    def input_digest(side):
+        if side not in digest:
+            raise Unresolved("unconfirmed link archive")
+        private_inputs = {r[2]: (r[3], r[4]) for r in rows if r[:2] == ["artifact", SIDES[side]]}
+        require(selector.link_digest(private_inputs) == digest[side])
+        if historical is not None and actual[side] == repro.ARCHIVES[side] and inv[side] == historical[side]:
+            require(digest[side] == selector.link_digest({**historical[side], str(stock.LIB): repro.ARCHIVES[side]}))
+            if side == "selector":
+                require(digest[side] == repro.HISTORICAL_LINK)
+        return side == "stock" or ["private-digest", "probe", "link-inputs", digest[side]] in rows
 
-    def archive_members():
-        for side, root in roots.items():
-            archive = Archive((root/stock.LIB).read_bytes())
+    if recipes_pass:
+        order_and_digests = [*load_states.values(), *(check_state(input_digest, s) for s in roots)]
+        c.check("ordered-link", lambda: all_pass(order_and_digests))
+    maps, objects, owners, keys = {}, {}, {}, {}
+
+    def archive_side(side):
+        root = roots[side]
+        inputs_for_side = link_inputs[side]
+        bound, dip_tables, dip = read_placement_inputs(root, inputs_for_side)
+
+        libraries = {}
+        members = {}
+
+        def inspect_library(name, path):
+            archive = Archive(path.read_bytes())
+            libraries[name] = archive
+            consistent, identified = contributing_members(bound, name, archive)
+            members.update(identified)
+            return consistent
+
+        states = [load_states[side]]
+        if side in actual and repro.LIB in inputs_for_side.loaded:
+            states.append(check_state(inspect_library, repro.LIB, root/stock.LIB))
+        if runtime_states[side] == "pass":
+            runtime, _ = tools[side]
+            if str(runtime) in inputs_for_side.loaded:
+                states.append(check_state(inspect_library, str(runtime), runtime))
+        try:
+            _, consistent = validate_contributions(bound, dip_tables | members, members)
+            if not consistent:
+                states.append("mismatch")
+        except EvidenceError as exc:
+            raise CollectionFailure(COMPARISON) from exc
+
+        def container():
+            if repro.LIB not in libraries:
+                raise Unresolved("unconfirmed archive container")
             loose = {n: Elf((root/selector.direct.LIB/n).read_bytes()) for n in repro.LIB_ORDER}
-            key = archive.equivalent_key(repro.LIB_ORDER, loose)
-            paths = archives_for(side)
-            resolve = resolve_link_loads(maps[side], root/DIP, repro.OBJECTS, paths)
-            bound = bind_archive_references(maps[side], resolve, paths)
-            path, expected = tools[side]
-            libraries = {repro.LIB: archive}
-            if stock.digest(path) == expected:
-                libraries[str(path)] = Archive(path.read_bytes())
-            # If the runtime changed, only a cios-lib selection independent of that input can pass.
-            # Any member record naming the unavailable runtime makes this scan unresolved.
-            selected = selection_evidence(bound, objects[side], libraries)
+            keys[side] = libraries[repro.LIB].equivalent_key(repro.LIB_ORDER, loose)
+            return True
+
+        states.append(check_state(container))
+        reference_state = check_state(verify_archive_references, bound, inputs_for_side.input_name,
+                                      inputs_for_side.archives)
+        states.append(reference_state)
+
+        def select():
+            if (reference_state != "pass" or load_states[side] != "pass"
+                    or len(dip) != len(repro.OBJECTS) or repro.LIB not in libraries):
+                raise Unresolved("incomplete link inputs for selection")
+            selected = selection_evidence(bound, dip, libraries)
             maps[side] = bound
-            objects[side].update(selected)
-            owners[side].update({name: "cios-lib" if archive_member(name)[0] == repro.LIB else "libgcc"
-                                 for name in selected})
-            keys[side] = key
-        return keys["stock"] == keys["selector"]
+            objects[side] = dip | selected
+            owners[side] = {n: n[:-2] if n in selector.OBJECTS else "other-dip" for n in dip}
+            owners[side].update({n: "cios-lib" if archive_member(n)[0] == repro.LIB else "libgcc" for n in selected})
+            return True
 
-    def libgcc():
-        for side in roots:
-            path, expected = tools[side]
-            if stock.digest(path) != expected:
-                return False
-            if side not in keys:
-                raise Unresolved("incomplete archive selection evidence")
-        return True
+        states.append(check_state(select))
+        return all_pass(states)
 
-    c.check("archive-members", archive_members)
-    c.check("libgcc", libgcc)
+    archive_states = [check_state(archive_side, s) for s in roots]
+    container_match = "unresolved"
+    if keys.keys() == roots.keys():
+        container_match = "pass" if keys["stock"] == keys["selector"] else "mismatch"
+    c.check("archive-members", lambda: all_pass([*archive_states, container_match]))
+    selections_verified = "pass" if all(s == "pass" for s in archive_states) else "unresolved"
+    c.check("libgcc", lambda: all_pass([*runtime_states.values(), selections_verified]))
+
     def placement():
         if any(c.checks.get(k) == "mismatch" for k in PLACEMENT):
             return False
@@ -420,22 +631,28 @@ def compare(temp, rows, run):
     if not c.check("historical-placement", placement):
         return c.finish()
     for side in roots:
-        linked = Elf((roots[side]/ORIGINAL).read_bytes(), 2) if side == "stock" else None
-        attribution, limited = account(side, maps[side], objects[side], owners[side], linked)
-        size = {"stock": 6708, "selector": 8932}[side]
-        if c.check(side+"-account", lambda: sum(r[3] for r in attribution if r[0] == "slice") == size):
-            c.limited |= limited
-            c.rows.extend(attribution)
-    difference(c.rows, {"stock": 6708, "selector": 8932})
+        try:
+            linked = Elf((roots[side]/ORIGINAL).read_bytes(), 2) if side == "stock" else None
+            attribution, limited = account(side, maps[side], objects[side], owners[side], linked)
+        except Unresolved:
+            c.record(side+"-account", "unresolved")
+            continue
+        span = next(r[3] for r in c.rows if r[:3] == ["span", side, "exe"])
+        account_cells(attribution, side, span)
+        c.record(side+"-account", "pass")
+        c.limited |= limited
+        c.rows.extend(attribution)
     return c.finish()
 
 
 def collect_evidence(temp, path, steps, env, head, *, candidate=None, withhold=False):
     require(head == env["APPROVED_SHA"])
-    rows = private_rows(path, steps, env)
+    with operation(JOURNAL):
+        rows = private_rows(path, steps, env)
     run = ["run", 1, repro.MEASURED, head, int(env["GITHUB_RUN_ID"]), 1]
     expected = compare(temp, rows, run)
-    return publish(expected, temp/"dip-attribution-public", candidate, withhold=withhold)
+    with operation(PUBLICATION):
+        return publish(expected, temp/"dip-attribution-public", candidate, withhold=withhold)
 
 
 def main(args, env):
@@ -448,19 +665,38 @@ def main(args, env):
         require(all(env.get(k) == str(v) for k,v in required.items()) and not env.get("DEVKITARM"))
         return repro.paired.main(selector, stop_at_selector_link=True)
     require(args == ["collect"])
-    steps = {k: env[k.upper()] for k in ("provision", "retrieve", "measure")}
-    if not collect_evidence(temp, temp/"dip-sizing-evidence/sizing.jsonl", steps, env, head):
-        print("evidence-withheld")
+    try:
+        return approved_collection(temp, env, head)
+    except CollectionFailure as exc:
+        if type(exc.status) is int and exc.status in (JOURNAL, STOCK_REPLAY, SELECTOR_REPLAY, COMPARISON, PUBLICATION):
+            return exc.status
         return 1
-    with open(env["GITHUB_OUTPUT"], "a") as output:
-        print("ready=true", file=output)
+
+
+def approved_collection(temp, env, head):
+    with operation(JOURNAL):
+        steps = {k: env[k.upper()] for k in ("provision", "retrieve", "measure")}
+    if not collect_evidence(temp, temp/"dip-sizing-evidence/sizing.jsonl", steps, env, head):
+        raise CollectionFailure(PUBLICATION)
+    with operation(PUBLICATION):
+        try:
+            with open(env["GITHUB_OUTPUT"], "a") as output:
+                print("ready=true", file=output)
+        except Exception:
+            (temp/"dip-attribution-public/attribution.jsonl").unlink()
+            raise
     return 0
 
 
-if __name__ == "__main__":
+def entry(args, env):
     try:
-        sys.exit(main(sys.argv[1:], os.environ))
+        return main(args, env)
     except Exception:
         # No extracted string, parser exception or traceback crosses the scratch boundary.
-        print("evidence-withheld")
-        sys.exit(1)
+        pass
+    print("evidence-withheld")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(entry(sys.argv[1:], os.environ))

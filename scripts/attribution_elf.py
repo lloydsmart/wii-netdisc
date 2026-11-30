@@ -24,11 +24,18 @@ def extent(data, start, length):
     return data[start:start + length]
 
 
-def string_at(data, offset):
+def string_bytes(data, offset):
     require(0 <= offset < len(data))
     end = data.find(b"\0", offset)
     require(end >= offset)
-    return data[offset:end].decode("ascii")
+    return data[offset:end]
+
+
+def private_name(raw):
+    try:
+        return raw.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise Unresolved("unsupported private ELF name") from exc
 
 
 @dataclass(frozen=True)
@@ -96,48 +103,61 @@ class Relocation:
     width: int | None
 
 
-class Elf:
+class ElfSections:
+    """Checked ELF section headers and section names, independent of table payload interpretation."""
+
     def __init__(self, data, kind=1):
         self.data = data
         require(data[:7] == b"\x7fELF\x01\x02\x01")
         header = struct.unpack(">HHIIIIIHHHHHH", extent(data, 16, 36))
-        etype, machine, version, _, _, start, flags, ehsize, _, _, stride, count, strings = header
+        etype, machine, version, _, _, start, flags, ehsize, _, _, stride, count, name_table = header
         require((etype, machine, version, ehsize, stride) == (kind, 40, 1, 52, 40))
-        require(0 < strings < count and not flags & 0x00800000)  # This pair uses BE32, never BE8.
+        require(0 < name_table < count and not flags & 0x00800000)  # This pair uses BE32, never BE8.
         headers = list(struct.iter_unpack(">10I", extent(data, start, count * stride)))
-        require(headers[0] == (0,) * 10 and headers[strings][1] == 3)
-        names = extent(data, *headers[strings][4:6])
-        self.sections = [Section(string_at(names, row[0]), *row[1:]) for row in headers]
-        self.symtab = None
-        self.symbols = []
-        for i, sec in enumerate(self.sections):
-            require(sec.link < count)
-            if sec.kind != 8:
-                extent(data, sec.offset, sec.size)
-            if sec.kind == 2:
-                require(self.symtab is None and sec.stride == 16 and 0 < sec.link < count)
-                require(self.sections[sec.link].kind == 3 and sec.size % 16 == 0)
-                self.symtab = i
-                strings = self.payload(sec.link)
-                for entry in struct.iter_unpack(">IIIBBH", self.payload(i)):
-                    symbol = Symbol(string_at(strings, entry[0]), *entry[1:])
-                    require(symbol.section < count or symbol.section in (0xfff1, 0xfff2))
-                    self.symbols.append(symbol)
-                require(self.symbols and self.symbols[0] == Symbol("", 0, 0, 0, 0, 0))
-                require(1 <= sec.info <= len(self.symbols))
-                require(all((i < sec.info) == (s.binding == 0) for i, s in enumerate(self.symbols)))
+        require(headers[0] == (0,) * 10 and headers[name_table][1] == 3)
+        self.kind = etype
+        symtabs = [i for i, h in enumerate(headers) if h[1] == 2]
+        require(len(symtabs) <= 1)
+        self.symtab = symtabs[0] if symtabs else None
+        for _, section_type, _, _, offset, size, link, info, _, entry_size in headers:
+            require(link < count)
+            if section_type != 8:
+                extent(data, offset, size)
+            if section_type == 2:
+                require(entry_size == 16 and link > 0 and headers[link][1] == 3 and size % 16 == 0)
+                require(1 <= info <= size // 16)
+            elif section_type in (4, 9):
+                require(link == self.symtab and 0 < info < count and headers[info][1] not in (0, 2, 3, 4, 9))
+                require(entry_size == (12 if section_type == 4 else 8) and size % entry_size == 0)
+        strings = extent(data, *headers[name_table][4:6])
+        names = [string_bytes(strings, h[0]) for h in headers]
+        self.sections = [Section(private_name(name), *h[1:]) for name, h in zip(names, headers)]
+
+
+class Elf:
+    def __init__(self, data, kind=1):
+        table = data if isinstance(data, ElfSections) else ElfSections(data, kind)
+        require(table.kind == kind)
+        self.data, self.sections, self.symtab = table.data, table.sections, table.symtab
+        entries, names = [], []
+        if self.symtab is not None:
+            sec = self.sections[self.symtab]
+            strings = self.payload(sec.link)
+            entries = list(struct.iter_unpack(">IIIBBH", self.payload(self.symtab)))
+            names = [string_bytes(strings, entry[0]) for entry in entries]
+            require(not names[0] and entries[0][1:] == (0, 0, 0, 0, 0))
+            for i, (_, _, _, info, _, section) in enumerate(entries):
+                require(section < len(self.sections) or section in (0xfff1, 0xfff2))
+                require((i < sec.info) == (info >> 4 == 0))
         self.relocations = defaultdict(list)
         for i, sec in enumerate(self.sections):
             if sec.kind not in (4, 9):
                 continue
-            require(sec.link == self.symtab and 0 < sec.info < count)
             target = self.sections[sec.info]
-            require(target.kind not in (0, 2, 3, 4, 9) and sec.stride == (12 if sec.kind == 4 else 8)
-                    and sec.size % sec.stride == 0)
             for site, info, *addend in struct.iter_unpack(">IIi" if sec.kind == 4 else ">II", self.payload(i)):
                 symbol, reloc = divmod(info, 256)
                 width = DATA_RELOCS.get(reloc, BRANCH_WIDTHS.get(reloc))
-                require(symbol < len(self.symbols) and site < target.size and
+                require(symbol < len(entries) and site < target.size and
                         (width is None or site + width <= target.size))
                 self.relocations[sec.info].append(Relocation(site, reloc, symbol, addend[0] if addend else None, width))
         for records in self.relocations.values():
@@ -145,6 +165,8 @@ class Elf:
             for r in sorted(records, key=lambda r: r.site):
                 require(r.site >= end)
                 end = r.site + (r.width or 1)
+        # An unsupported name must not hide a structural error in either payload.
+        self.symbols = [Symbol(private_name(name), *entry[1:]) for name, entry in zip(names, entries)]
         self.definitions = [s.name for s in self.symbols if s.binding in (1, 2) and s.section and s.name]
         self.undefined = {s.name for s in self.symbols if s.binding == 1 and not s.section and s.name}
 
