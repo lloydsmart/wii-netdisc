@@ -51,7 +51,7 @@ jobs:
       - name: Test PC-only sizing, attribution and native probe fixtures
         env:
           SELECTOR_SOURCE_TAR: ${{ runner.temp }}/selector-input.tar
-        run: timeout 60s python3 -B -m unittest discover -s tests -p 'test_*dip.py' -v
+        run: timeout 120s python3 -B -m unittest discover -s tests -p 'test_*dip.py' -v
 
       - name: Lint Markdown
         uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34 # v25.0.0

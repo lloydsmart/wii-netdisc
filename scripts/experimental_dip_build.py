@@ -289,6 +289,10 @@ def main(policy=direct, *, stop_at_selector_link=False):
     # Hosted approval/provisioning evidence is created before prepare().
     external = os.environ.get("SIZING_JOURNAL_DIR")
     journal = Journal((Path(external) if external else work) / "sizing.jsonl", policy)
+    return prepare_and_measure(work, source, archive, installed, journal, stop_at_selector_link=stop_at_selector_link)
+
+
+def prepare_and_measure(work, source, archive, installed, journal, *, stop_at_selector_link):
     stage = "inputs"
     try:
         with (work / "preparation.log").open("w") as log:
@@ -319,7 +323,7 @@ def main(policy=direct, *, stop_at_selector_link=False):
         journal.write("diagnostic", "validation", stage, 0, "error", "validation-failed")
         return finish(work, journal, "input-error" if stage in ("inputs", "prepare") else "invalid-evidence")
     finally:
-        if not hasattr(policy, "record_construction"):
+        if not hasattr(journal.policy, "record_construction"):
             journal.write("private-digest", "prepare", "environment", stock.digest(work / "preparation.log"))
 
 

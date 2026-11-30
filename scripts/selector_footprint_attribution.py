@@ -56,11 +56,16 @@ def checkout(env):
     return head
 
 
-def private_rows(path, steps, env):
+def read_journal(path):
     require(path.resolve() == path and path.is_file() and path.stat().st_size <= 16*1024**2)
     rows = [json.loads(line) for line in plain_text(path.read_bytes()).splitlines()]
-    footer = [["workflow", k, steps[k]] for k in ("provision", "retrieve", "measure")]
     require(all(type(r) is list and r for r in rows))
+    return rows
+
+
+def private_rows(path, steps, env):
+    rows = read_journal(path)
+    footer = [["workflow", k, steps[k]] for k in ("provision", "retrieve", "measure")]
     if any(r[0] == "workflow" for r in rows):
         require(rows[-3:] == footer)
     else:
@@ -288,12 +293,13 @@ def split_failure(events, diagnostic, outcome):
     return events[:stop]
 
 
-def verify_setup(rows):
-    sequence = [["stage", "approval"], ["revision", "checkout"],
-                *[["runner", field] for field in ("image", "version", "run", "attempt", "uid")],
-                ["stage", "inputs"], ["pin", "integration.patch"], ["stage", "prepare"],
+def verify_setup(rows, *, local=False):
+    sequence = [["stage", "inputs"], ["pin", "integration.patch"], ["stage", "prepare"],
                 ["revision", "d2x"], ["check", "source-tar"], ["check", "r32"],
                 *[["tool", name] for name in ("gcc", "ld", "make", "python")]]
+    if not local:
+        sequence = [["stage", "approval"], ["revision", "checkout"],
+                    *[["runner", field] for field in ("image", "version", "run", "attempt", "uid")], *sequence]
     for stage in ("inputs", "prepare"):
         diagnostic = ["diagnostic", "validation", stage, 0, "error", "validation-failed"]
         if diagnostic in rows:
@@ -365,12 +371,12 @@ def verify_record_files(rows, work, inputs):
                       "make": "GNU Make", "python": "Python"}[v[0]]
             require(prefix+" "+v[1] in (work/"preparation.log").read_text().splitlines())
 
-def verify_private(rows, work, inputs):
+def verify_private(rows, work, inputs, *, local=False):
     rows = [r for r in rows if r[0] != "workflow"]
     control = rows.index(["stage", "control"]) if ["stage", "control"] in rows else len(rows)
     patch = rows.index(["stage", "patch"]) if ["stage", "patch"] in rows else len(rows)
     with operation(JOURNAL):
-        verify_setup(rows[:control])
+        verify_setup(rows[:control], local=local)
         verify_record_files(rows[:control], work, inputs)
     with operation(STOCK_REPLAY):
         verify_record_files(rows[control:patch], work, inputs)
@@ -424,9 +430,9 @@ class Comparison:
         return [*self.rows, terminal(self.checks, self.limited or coverage_limited(self.rows))]
 
 
-def compare(temp, rows, run):
+def compare(temp, rows, run, *, local=False):
     work, inputs = temp/"dip-sizing", temp/"dip-sizing-inputs"
-    nm_verified = verify_private(rows, work, inputs)
+    nm_verified = verify_private(rows, work, inputs, local=local)
     with operation(COMPARISON):
         return reproduce(work, inputs, rows, run, nm_verified)
 
