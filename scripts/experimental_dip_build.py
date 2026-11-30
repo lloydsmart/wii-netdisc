@@ -292,7 +292,7 @@ def main(policy=direct, *, stop_at_selector_link=False):
     return prepare_and_measure(work, source, archive, installed, journal, stop_at_selector_link=stop_at_selector_link)
 
 
-def prepare_and_measure(work, source, archive, installed, journal, *, stop_at_selector_link):
+def prepare_and_measure(work, source, archive, installed, journal, *, stop_at_selector_link, measure=None):
     stage = "inputs"
     try:
         with (work / "preparation.log").open("w") as log:
@@ -313,6 +313,8 @@ def prepare_and_measure(work, source, archive, installed, journal, *, stop_at_se
                 raise ValueError("missing resolved version for " + tool)
             journal.write("tool", tool, found[1])
         stage = "inspect"
+        if measure is not None:
+            return measure(work, env, journal)
         return measure_pair(work, env, journal, stop_at_selector_link=stop_at_selector_link)
     except ControlMismatch as exc:
         record_inspection_error(work, "control", exc, journal)

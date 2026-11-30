@@ -1,11 +1,13 @@
 """Check ADR 0012 host scratch paths and Linux bind-mount topology."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+import tarfile
 from typing import NamedTuple
 
 BASE = "ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
@@ -71,6 +73,28 @@ def check_bind_mounts(evidence, output, replaying):
         raise ValueError("writable mount inside a read-only tree")
 
 
+def verify_export(root, snapshot, revision):
+    """Reconcile the complete mounted tree before trusting any code from it."""
+    with tarfile.open(snapshot, "r:") as archive:
+        if archive.pax_headers.get("comment") != revision:
+            raise ValueError("wrong project archive revision")
+        seen = set()
+        for member in archive:
+            path = root/member.name
+            if not path.is_relative_to(root) or path != path.resolve(strict=True) or path in seen:
+                raise ValueError("invalid project archive path")
+            seen.add(path)
+            if member.isdir() and path.is_dir():
+                continue
+            if not member.isfile() or not path.is_file():
+                raise ValueError("unexpected project entry type")
+            with archive.extractfile(member) as original, path.open("rb") as actual:
+                if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(actual, "sha256").digest():
+                    raise ValueError("project file differs from archive")
+        if seen != set(root.rglob("*")):
+            raise ValueError("unexpected project tree")
+
+
 def check_host(root, evidence, inputs, measured, *, planned):
     output = root/"replays"
     if evidence != root/"evidence" or inputs != evidence/"dip-sizing-inputs":
@@ -87,6 +111,9 @@ def check_host(root, evidence, inputs, measured, *, planned):
 
 if __name__ == "__main__":
     mode, measured, *paths = sys.argv[1:]
+    if mode == "export" and len(paths) == 2:
+        verify_export(Path(paths[0]), Path(paths[1]), measured)
+        sys.exit(0)
     if mode not in ("layout", "planned") or len(paths) != 3:
         sys.exit(1)
     check_host(*map(Path, paths), measured, planned=mode == "planned")

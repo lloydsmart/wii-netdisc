@@ -130,7 +130,7 @@ OBJECTS = ("netdisc.o", "netdisc_net.o", "netdisc_gate.o")
 STORAGE = {"nd_completions": 2048}
 
 
-def validate(row, schema=SCHEMA, inputs=INPUTS):
+def validate(row, schema=SCHEMA, inputs=INPUTS, *, regions=REGIONS):
     if type(row) is not list or not row or type(row[0]) is not str:
         raise ValueError("malformed evidence row")
     kind = row[0]
@@ -154,7 +154,7 @@ def validate(row, schema=SCHEMA, inputs=INPUTS):
             raise ValueError("unexpected r32 tool identity")
     if kind in ("overflow", "attempted"):
         _, region, section, lo, hi, excess = row
-        origin, limit = REGIONS[region]
+        origin, limit = regions[region]
         if (section != "region" and EXPECTED_REGION[section] != region or
                 lo < origin or hi < lo or excess != max(0, hi - limit) or
                 section == "region" and lo != origin):
@@ -169,13 +169,14 @@ def validate(row, schema=SCHEMA, inputs=INPUTS):
 
 
 class Journal:
-    def __init__(self, path, policy=None):
+    def __init__(self, path, policy=None, *, regions=REGIONS):
+        self.regions = regions
         self.path = path
         self.policy = policy or sys.modules[__name__]
 
     def write(self, kind, *fields):
         row = [kind, *(str(v) if isinstance(v, Path) else v for v in fields)]
-        validate(row, self.policy.SCHEMA, self.policy.INPUTS)
+        validate(row, self.policy.SCHEMA, self.policy.INPUTS, regions=self.regions)
         with self.path.open("a", encoding="ascii") as stream:
             print(json.dumps(row, ensure_ascii=True), file=stream)
 

@@ -10,7 +10,6 @@ import platform
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import traceback
 
@@ -53,21 +52,7 @@ def isolated(replaying):
 def verify_snapshot(revision, digest):
     """Check the mounted export against the independently identified git archive."""
     require(re.fullmatch("[0-9a-f]{40}", revision) and stock.digest(SNAPSHOT) == digest)
-    with tarfile.open(SNAPSHOT, "r:") as archive:
-        require(archive.pax_headers.get("comment") == revision)
-        seen = set()
-        for member in archive:
-            path = stock.ROOT/member.name
-            require(path.is_relative_to(stock.ROOT) and path == path.resolve(strict=True))
-            require(path not in seen)
-            seen.add(path)
-            if member.isdir():
-                require(path.is_dir())
-                continue
-            require(member.isfile() and path.is_file())
-            with archive.extractfile(member) as stream:
-                require(stock.digest(path) == hashlib.file_digest(stream, "sha256").hexdigest())
-        require(seen == set(stock.ROOT.rglob("*")))
+    scratch.verify_export(stock.ROOT, SNAPSHOT, revision)
     repro.reference()
 
 
@@ -79,9 +64,9 @@ def read_plan():
 
 
 @contextmanager
-def evidence_lock(operation):
+def evidence_lock(operation, evidence=None):
     # A read-only bind mount still observes an active writer on the same directory inode.
-    fd = os.open(EVIDENCE, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(EVIDENCE if evidence is None else evidence, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, operation | fcntl.LOCK_NB)
         yield
@@ -121,8 +106,9 @@ def private_log(path):
                 os.close(original)
 
 
-def verify_preparation(plan):
-    inputs = EVIDENCE/"dip-sizing-inputs"
+def verify_preparation(plan, inputs=None):
+    if inputs is None:
+        inputs = EVIDENCE/"dip-sizing-inputs"
     for name in ("provision.log", "retrieve.log", "packages.txt", "kernel.txt", "uname.txt", "os-release.txt", "image.id"):
         path = inputs/name
         repro.regular_file(path, set())
@@ -141,18 +127,23 @@ def verify_preparation(plan):
                 require(log.read() == success)
 
 
-def build(approval):
-    plan, digest = read_plan()
+def consume_build(plan, digest, approval, namespace, label):
     revision = plan["tooling"]
-    require(approval == f"approve-one-local-pair/{revision}/{digest}")
+    require(approval == f"{namespace}/{revision}/{digest}")
     verify_snapshot(revision, plan["snapshot"])
-    inputs = EVIDENCE/"dip-sizing-inputs"
     packages = subprocess.check_output(["dpkg-query", "-W"])
     require(hashlib.sha256(packages).hexdigest() == plan["packages"] and platform.release() == plan["kernel"])
     verify_preparation(plan)
-    header = ["local-build", revision, digest]
+    header = [label, revision, digest]
     # O_EXCL is the interprocess gate. Persist the name as well as the contents before either recipe.
     save_new(EVIDENCE/"consumed.json", header)
+    return header
+
+
+def build(approval):
+    plan, digest = read_plan()
+    header = consume_build(plan, digest, approval, "approve-one-local-pair", "local-build")
+    inputs = EVIDENCE/"dip-sizing-inputs"
     work = EVIDENCE/"dip-sizing"
     work.mkdir(mode=0o700)
     path = EVIDENCE/JOURNAL

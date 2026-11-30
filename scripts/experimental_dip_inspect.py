@@ -32,10 +32,10 @@ def control_identity(elf_hash, map_bytes, toolchain, spans, journal):
         raise ControlMismatch("original ELF, path-normalised map or occupied spans differ")
 
 
-def layout(elf, link_map):
+def layout(elf, link_map, regions=REGIONS):
     # Stock section/LOAD reconciliation stays mandatory. Also reject trailing
     # p_memsz/p_filesz and physical extents outside either measured region.
-    map_data = measure(elf, link_map, StringIO())
+    map_data = measure(elf, link_map, StringIO(), regions=regions)
     data = elf.read_bytes()
     phoff, shoff = struct.unpack_from(">II", data, 28)
     phnum, _, shnum, names = struct.unpack_from(">4H", data, 44)
@@ -52,7 +52,7 @@ def layout(elf, link_map):
         if kind == 1 and memsz:
             loads.append((i, vma, paddr, filesz, memsz))
     spans = {}
-    for region, (start, limit) in REGIONS.items():
+    for region, (start, limit) in regions.items():
         entries = [(a+n, k) for _, a, n, k in sections if start <= a < limit]
         end = max(a for a, _ in entries)
         file_end = max((a for a, k in entries if k != 8), default=start)
@@ -61,7 +61,7 @@ def layout(elf, link_map):
             raise ValueError("unreconciled " + region + " LOAD")
         if region != "table":
             spans[region] = end-start
-    if len(loads) != len(REGIONS):
+    if len(loads) != len(regions):
         raise ValueError("unexpected LOAD count")
     return map_data, spans, sections, loads
 
@@ -175,12 +175,12 @@ SECTION_ORDER = {"table": (".ios_info_table",), "exe": (".init", ".text"),
                  "ram": (".data", ".rodata", ".bss")}
 
 
-def attempted_ranges(path):
+def attempted_ranges(path, regions=REGIONS):
     raw = plain_text(path.read_bytes())
     config = raw.partition("Linker script and memory map")[0]
-    if any(len(re.findall(rf"^{name}\s+0x", config, re.M)) != 1 for name in REGIONS):
+    if any(len(re.findall(rf"^{name}\s+0x", config, re.M)) != 1 for name in regions):
         raise OverflowUnresolved("ambiguous memory configuration")
-    outputs = parse_map(raw)
+    outputs = parse_map(raw, regions)
     ranges = {}
     for (name, addr, size), lma in outputs.items():
         if name not in SECTIONS:
@@ -191,7 +191,7 @@ def attempted_ranges(path):
             raise OverflowUnresolved("ambiguous output range")
         ranges[name] = (addr, addr + size)
     for region, order in SECTION_ORDER.items():
-        origin, limit = REGIONS[region]
+        origin, limit = regions[region]
         prev = origin
         for name in order:
             lo, hi = ranges[name]
@@ -203,7 +203,7 @@ def attempted_ranges(path):
     return ranges
 
 
-def overflow(log, link_map, journal):
+def overflow(log, link_map, journal, regions=REGIONS):
     """Check every range report before emitting any corroborated no-fit rows."""
     reports, overlaps = [], []
     unsupported = False
@@ -263,7 +263,7 @@ def overflow(log, link_map, journal):
                      and " overlaps section " not in line for line in log.splitlines())
     inconsistent = bool(unsupported or other_error or unknown_ld)
     try:
-        ranges = attempted_ranges(link_map)
+        ranges = attempted_ranges(link_map, regions)
     except (OSError, ValueError, KeyError) as exc:
         raise OverflowUnresolved("unresolved attempted ranges") from exc
     # An overlap may accompany a real region overflow. It cannot establish
@@ -279,7 +279,7 @@ def overflow(log, link_map, journal):
         if region not in ("exe", "ram"):
             inconsistent = True
             continue
-        origin, limit = REGIONS[region]
+        origin, limit = regions[region]
         if reported is not None:
             occupied = (ranges[n] for n in SECTION_ORDER[region])
             lo, hi = origin, max(end for start, end in occupied if end > start)
@@ -296,13 +296,13 @@ def overflow(log, link_map, journal):
             inconsistent = True
         evidence.append(row)
     overflowing = {region for region in ("exe", "ram")
-                   if any(ranges[n][1] > REGIONS[region][1] for n in SECTION_ORDER[region])}
+                   if any(ranges[n][1] > regions[region][1] for n in SECTION_ORDER[region])}
     if {row[0] for row in evidence} != overflowing:
         inconsistent = True
     if "literal-site" in journal.policy.SCHEMA:
         # Retain the map extents behind regional counts and companion overlaps.
         for region in ("exe", "ram"):
-            _, limit = REGIONS[region]
+            _, limit = regions[region]
             for name in SECTION_ORDER[region]:
                 lo, hi = ranges[name]
                 row = region, name, lo, hi, max(0, hi-limit)
