@@ -221,6 +221,41 @@ class AttributionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             maps.difference(rows+[["slice","stock",0,8,"linker","fill"]], {"stock":6708,"selector":8932})
 
+    def test_empty_interworking_stubs_preserve_accounting(self):
+        objects, owners = test_objects()
+        empty = " .glue_7 0x0 0x0 linker stubs\n .glue_7t 0x0 0x0 linker stubs\n"
+        ordinary = f" .text.empty {ORIGIN+56:#x} 0x0 plugin.o\n"
+        baseline = maps.LinkMap(layout(80, extra=ordinary))
+        observed = maps.LinkMap(layout(80, extra=ordinary + empty))
+        self.assertEqual([r.name for r in observed.inputs if r.linker_veneer], [".glue_7", ".glue_7t"])
+        expected = maps.account("stock", baseline, objects, owners)
+        self.assertEqual(maps.account("stock", observed, objects, owners), expected)
+        rows, _ = expected
+        self.assertIn(["section", "stock", "plugin", 2, "text", 0, "placed"], rows)
+        self.assertEqual(sum(r[3] for r in rows if r[0] == "slice"), 80)
+
+    def test_empty_stub_exception_preserves_range_and_identity_checks(self):
+        objects, owners = test_objects()
+        stub = " .glue_7 0x0 0x0 linker stubs\n"
+        cases = {
+            "nonempty outside": " .glue_7t 0x0 0x2 linker stubs\n",
+            "overlapping stubs": (f" .glue_7 {ORIGIN+56:#x} 0x4 linker stubs\n"
+                                  f" .glue_7t {ORIGIN+58:#x} 0x4 linker stubs\n"),
+            "unknown stub": " .other.stub 0x0 0x0 linker stubs\n",
+            "other veneer": " .vfp11_veneer 0x0 0x0 linker stubs\n",
+            "object owner": " .glue_7 0x0 0x0 plugin.o\n",
+            "nonzero address": " .glue_7 0x1 0x0 linker stubs\n",
+            "previously nonempty": stub + " 0x4 (size before relaxing)\n",
+            "duplicate": stub * 2,
+            "fill outside": " *fill* 0x0 0x2 00\n",
+        }
+        for label, extra in cases.items():
+            with self.subTest(label=label), self.assertRaises(elf.EvidenceError):
+                maps.account("stock", maps.LinkMap(layout(80, extra=extra)), objects, owners)
+        wrong_output = layout(80).replace("\n.text ", "\n" + stub + ".text ")
+        with self.assertRaises(elf.EvidenceError):
+            maps.account("stock", maps.LinkMap(wrong_output), objects, owners)
+
     def test_crossing_duplicate_placement_and_unsupported_padding(self):
         objects, owners = test_objects()
         for extra in (f" .text.secret {ORIGIN+32:#x} 0x18 plugin.o\n",
