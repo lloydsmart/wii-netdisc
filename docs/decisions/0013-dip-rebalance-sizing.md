@@ -194,3 +194,10 @@ incompatible mapping blocks runtime adoption. These questions can remain open
 during isolated static sizing. A static pass establishes no target ownership,
 installation safety or runtime feasibility. **R0 remains open. The hardware
 recovery gate remains closed.**
+
+## Measurement outcome
+
+On 1 December 2026, the matched measurement and independent review concluded
+that the rebalanced selector achieved successful static fit. Runtime adoption
+requires a separate decision under the runtime gate above.
+[DIP rebalance sizing results](../../research/dip-rebalance-sizing-results.md)
