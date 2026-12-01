@@ -192,13 +192,19 @@ a separate BSS fragment list, physical-read outputs and DI sector scratch.
 Their physical destinations and overlap with either page remain unverified.
 Ownership, normal base-DI instruction fetch, startup writes, alias coherence,
 live caller stack margin and retirement before reuse remain open on IOS57 v5918.
-First investigate existing public target records whose provenance ties them to
-the selected recipe and relevant lifetimes. A confirmed incompatible claim
-on the same physical backing would block the placement. If those records leave
-ownership open, passive observation on the original layout would require
-separate feasibility and recovery review and owner authorisation.
 [Merged ADR 0013 result](dip-rebalance-sizing-results.md) ·
 [Runtime placement claim ledger](ios57-v5918-dip-runtime-placement.md)
+
+**Public target records (R0-03/06, 1 December 2026).** A Wii SysCheck report
+lists IOS57 v5918 and a base-57 d2x-v11-beta3 slot. It supplies no allocation
+record for physical `[0x1383f000, 0x13840000)`. The public memory maps,
+reload timings and d2x reports examined identify no incompatible requirement
+on that page during DIP loading or execution. Ownership remains open.
+Reopen the search if a specific allocation record or trace surfaces. The
+next decision is whether to assess, on paper, how a passive original-layout
+observer could distinguish a conflicting claim through first DI return.
+Hardware execution would require separate recovery review and owner approval.
+[High-page evidence and search limits](ios57-v5918-high-page-evidence.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
