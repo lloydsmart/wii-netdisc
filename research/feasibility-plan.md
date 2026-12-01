@@ -200,11 +200,25 @@ lists IOS57 v5918 and a base-57 d2x-v11-beta3 slot. It supplies no allocation
 record for physical `[0x1383f000, 0x13840000)`. The public memory maps,
 reload timings and d2x reports examined identify no incompatible requirement
 on that page during DIP loading or execution. Ownership remains open.
-Reopen the search if a specific allocation record or trace surfaces. The
-next decision is whether to assess, on paper, how a passive original-layout
-observer could distinguish a conflicting claim through first DI return.
-Hardware execution would require separate recovery review and owner approval.
+Reopen the search if a specific allocation record or trace surfaces.
 [High-page evidence and search limits](ios57-v5918-high-page-evidence.md)
+
+**Observer feasibility (R0-03/06, 1 December 2026).** No passive route examined
+can attribute idle and transient physical reservations on the original-layout
+control through first DI return. A record from one owner, paired with an
+independent physical translation and lifetime evidence, could establish a
+conflict. First decide whether the owner can identify an existing base-DI
+heap record or record pair with a custodian, producer, target and installed
+content identities, named reservation or allocation, physical backing or
+independently correlatable translation, relevant lifetime or placement rule,
+capture interval, and access and disclosure terms. A description suffices
+for this decision. Private inspection needs separate authorisation. Suspend
+the heap investigation if no qualifying input is identified. Instrumentation
+merits separate assessment only with a concrete producer, an independent
+original-control witness and a way to account for interference. If no credible
+route emerges, the owner may suspend this placement candidate while other
+Wii NetDisc work continues.
+[Observer comparison and decision criteria](ios57-v5918-observer-feasibility.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
