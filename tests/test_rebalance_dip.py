@@ -102,6 +102,25 @@ def retained_tools(evidence):
     return runtime, programs, archive
 
 
+def metadata_object(comment_size=4, comment_flags=0x30, attr_type=0x70000003, duplicate=False):
+    sections = [(".comment", bytes(comment_size), comment_flags, 1, 0),
+                (".ARM.attributes", bytes(6), 0, 1, 0)]
+    data = bytearray(binary(sections + sections[:int(duplicate)]))
+    shoff = struct.unpack_from(">I", data, 32)[0]
+    struct.pack_into(">I", data, shoff + 2*40 + 4, attr_type)
+    return Elf(data)
+
+
+def verify_metadata_map(metadata, objects, failed):
+    # Fills account for the six measured outputs independently of the metadata fixtures.
+    raw = re.sub(r"^ \.\S+ (0x\w+) (0x\w+) \S+$", r" *fill* \1 \2",
+                 image(layout.REGIONS)[2], flags=re.M) + metadata
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp)/"link.map"
+        path.write_text(raw)
+        pair.verify_placements(path, LinkMap(raw, strict_fills=True), objects, {}, layout.REGIONS, failed)
+
+
 class LayoutTests(unittest.TestCase):
     def setUp(self):
         self.original, self.converted, self.raw = image(layout.REBALANCED)
@@ -446,6 +465,60 @@ class PairTests(unittest.TestCase):
                 with self.subTest(tail=bad[-100:]), self.assertRaises(ValueError):
                     verify(bad)
 
+    def test_merged_metadata_map_uses_input_sizes(self):
+        raw = (".comment 0x0 0x3\n .comment 0x0 0x4 a.o\n .comment 0x0 0x4 b.o\n"
+               ".ARM.attributes 0x0 0x5\n .ARM.attributes 0x0 0x6 a.o\n .ARM.attributes 0x6 0x6 b.o\n")
+        obj = metadata_object()
+        for failed in (False, True):
+            verify_metadata_map(raw, {"a.o": obj, "b.o": obj}, failed)
+            for bad, first in ((raw, metadata_object(comment_flags=0x32)), (raw, metadata_object(comment_flags=0)),
+                               (raw, metadata_object(attr_type=1)), (raw, metadata_object(duplicate=True)),
+                               (raw.replace("0x4 a.o", "0x4 unknown.o"), obj),
+                               (raw.replace(".comment 0x0 0x3", ".other 0x0 0x0"), obj),
+                               (raw.replace(".comment 0x0 0x3", ".comment 0x0 0x0"), obj),
+                               (raw + " *fill* 0x5 0x1\n", obj),
+                               (raw.replace(".ARM.attributes 0x6", ".ARM.attributes 0x9"), obj)):
+                with self.subTest(failed=failed, contents=bad), self.assertRaises(ValueError):
+                    verify_metadata_map(bad, {"a.o": first, "b.o": obj}, failed)
+
+    def test_mixed_merged_metadata_checks_the_contained_contribution(self):
+        attrs = ".ARM.attributes 0x0 0x8\n .ARM.attributes 0x0 0x6 a.o\n .ARM.attributes 0x6 0x6 b.o\n"
+        comments = ".comment 0x0 0x8\n .comment 0x1 0x4 a.o\n .comment 0x0 0x9 b.o\n"
+        objects = {"a.o": metadata_object(), "b.o": metadata_object(comment_size=9)}
+        for failed in (False, True):
+            verify_metadata_map(attrs, objects, failed)
+            valid_comments = comments.replace("0x1 0x4", "0x0 0x4")
+            verify_metadata_map(valid_comments, objects, failed)
+            for case, raw, first in (
+                ("contained attribute offset", attrs.replace("0x0 0x6 a.o", "0x1 0x6 a.o"), objects["a.o"]),
+                ("contained comment offset", comments, objects["a.o"]),
+                ("contained attribute type", attrs, metadata_object(attr_type=1)),
+                ("ambiguous contained comment", valid_comments, metadata_object(duplicate=True)),
+                ("contained input from a different section", attrs.replace(" .ARM.attributes 0x0 0x6 a.o",
+                 " .comment 0x0 0x4 a.o"), objects["a.o"]),
+                ("wrong offset after oversized comment", ".comment 0x0 0x8\n .comment 0x0 0x9 b.o\n"
+                 " .comment 0x1 0x4 a.o\n", objects["a.o"]),
+                ("unsupported oversized relaxed comment", valid_comments + "  0x9 (size before relaxing)\n",
+                 objects["a.o"]),
+            ):
+                with self.subTest(case=case, failed=failed), self.assertRaises(ValueError):
+                    verify_metadata_map(raw, {**objects, "a.o": first}, failed)
+
+    def test_ordinary_and_merged_metadata_conventions(self):
+        objects = {f"in{i}.o": metadata_object() for i in range(21)}
+        comments = ".comment 0x0 0x3\n .comment 0x0 0x3 in0.o\n  0x4 (size before relaxing)\n"
+        comments += "".join(f" .comment 0x0 0x4 in{i}.o\n" for i in range(1, 17))
+        attrs = ".ARM.attributes 0x0 0x5\n"
+        attrs += "".join(f" .ARM.attributes {6*i:#x} 0x6 in{i}.o\n" for i in range(21))
+        for failed in (False, True):
+            verify_metadata_map(comments + attrs, objects, failed)
+            # A contained relaxed input contributes its original six bytes to the next offset.
+            relaxed = attrs.replace("0x6 in0.o\n", "0x4 in0.o\n  0x6 (size before relaxing)\n")
+            verify_metadata_map(relaxed, objects, failed)
+            # With no oversized input, ordinary nonallocated placement rules apply.
+            verify_metadata_map(".ARM.attributes 0x0 0x8\n .ARM.attributes 0x1 0x6 in0.o\n",
+                                {"in0.o": metadata_object(attr_type=1)}, failed)
+
     def test_loose_common_requires_exact_sizes_padding_and_locations(self):
         obj = Elf(binary([], [("word", 4, 4, 0x11, 0xfff2), ("aligned", 16, 4, 0x11, 0xfff2)]))
         objects = {"dip.o": obj}
@@ -534,10 +607,20 @@ esac""",
                 self.assertEqual(len(list(root.glob("build-invocation.*"))), log_count+int(valid and mode == "build"))
             launch("build", "writer", "wrong")
             launch("build", "reader", token)
+            old_root = root.with_name("adr0013-pair-001")
+            old_rev = "2"*40
+            old_plan = json.loads(raw) | {"scratch": str(old_root), "mounts": local.mounts_for(old_root),
+                                          "tooling": old_rev}
+            old_bytes = json.dumps(old_plan).encode()
+            old_token = f"{local.NAMESPACE}/{old_rev}/{hashlib.sha256(old_bytes).hexdigest()}"
+            launch("build", "writer", old_token)
+            planfile.write_bytes(old_bytes)
+            launch("build", "writer", old_token)
             planfile.write_bytes(raw+b" ")
             launch("build", "writer", token)
             planfile.write_bytes(raw)
-            for change in ({"experiment": "other"}, {"inputs_identity": [0, 0]}, {"tools.txt": None}):
+            for change in ({"experiment": "other"}, {"tooling": old_rev}, {"scratch": str(old_root)},
+                           {"inputs_identity": [0, 0]}, {"tools.txt": None}):
                 planfile.write_text(json.dumps(json.loads(raw) | change))
                 launch("build", "writer", f"{local.NAMESPACE}/{rev}/{pair.stock.digest(planfile)}")
             planfile.write_bytes(raw)
@@ -557,6 +640,7 @@ esac""",
             seal = pair.stock.digest(manifest)
             launch("build", "writer", token)
             launch("review", "reader", "wrong")
+            launch("review", "writer", seal)
             launch("review", "writer", seal)
             planfile.write_bytes(raw+b" ")
             launch("review", "reader", seal)
@@ -602,6 +686,23 @@ esac""",
     def launch(self, *extra):
         return subprocess.run(["bash", self.launcher, "prepare", self.rev, "writer", "reader", *extra],
                               cwd=self.home, env=self.env, capture_output=True).returncode
+
+    def test_prepare_exclusively_reserves_pair_002(self):
+        old = self.root.with_name("adr0013-pair-001")
+        (old/"evidence").mkdir(parents=True)
+        spent = old/"evidence/consumed.json"
+        spent.write_bytes(b"spent fixture")
+        self.assertEqual(self.root.name, "adr0013-pair-002")
+        self.root.mkdir()
+        self.assertNotEqual(self.launch(), 0)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertFalse((self.home/"docker.calls").exists())
+        self.root.rmdir()  # Release the synthetic reservation for the fresh-path case.
+        self.assertEqual(self.launch(), 77)  # Docker stand-in reached retrieval.
+        self.assertIn(f"type=bind,src={self.root}/evidence/dip-sizing-inputs,dst=/inputs",
+                      (self.home/"args").read_text().splitlines())
+        self.assertEqual(set(old.rglob("*")), {old/"evidence", spent})
+        self.assertEqual(spent.read_bytes(), b"spent fixture")
 
     def test_prepare_rejects_invalid_bundle_before_reservation(self):
         self.bundle.write_text("fixture")

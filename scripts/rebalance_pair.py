@@ -18,6 +18,7 @@ from .dip_footprint import EXPECTED_REGION, REGIONS, plain_text
 from .experimental_dip_flow import sequential
 
 paired, selector, stock = repro.paired, repro.selector, repro.stock
+MERGED_METADATA = {".comment": (1, 0x30), ".ARM.attributes": (0x70000003, 0)}
 LINKER = stock.DIP.parent/"link.ld"
 PREIMAGE = "3f55779ff848e5330dc99a9720bd8bb9432ed4b6a8d6e31969aff4806d1d0055"
 POSTIMAGE = "0d6a07e22e6d264027b7cacd33f75e51e5c9f3b37bb19e80ae5468ab139a884e"
@@ -61,7 +62,7 @@ def prepare_source(root, work, log, journal):
         require(old.count(marker) == new.count(marker) == 1 and old.partition(marker)[2] == new.partition(marker)[2])
 
 
-def check_attempted_map(path, bound, regions, *, failed=True):
+def check_attempted_map(path, bound, regions, *, failed=True, metadata_inputs=None):
     bound.require_complete()
     ranges = inspect.attempted_ranges(path, regions)
     if failed:
@@ -70,19 +71,35 @@ def check_attempted_map(path, bound, regions, *, failed=True):
             layout.section_ledger(bound, section, low, high)
     # attempted_ranges returns only measured outputs. Even an omitted, empty
     # output must account for any occupied input or fill attributed to it.
-    extras = [(r.output, r.address, r.size) for r in bound.inputs
+    extras = [(r.output, r.address, r.size, r.size_before_relaxing is None) for r in bound.inputs
               if r.size and r.output != "discarded" and r.output not in ranges]
-    extras.extend((section, address, size) for section, fills in bound.output_fills.items()
+    extras.extend((section, address, size, False) for section, fills in bound.output_fills.items()
                   if section not in ranges for address, size in fills if size)
-    for section, address, size in extras:
+    merged_outputs = set()
+    for section, address, size, unrelaxed_input in extras:
         (low, high), = bound.output_extents.get(section, ())
-        require(low <= address < address + size <= high)
+        if low <= address < address + size <= high:
+            continue
+        require(unrelaxed_input and low == 0 < high and section in MERGED_METADATA and metadata_inputs is not None)
+        merged_outputs.add(section)
+
+    # ld reports original input extents in these merged outputs. Once ordinary
+    # containment fails, every input in that output must follow its convention.
+    for output in merged_outputs:
+        offset = 0
+        for row in bound.inputs:
+            if row.output != output:
+                continue
+            section = metadata_inputs.get((row.path, row.name, row.input_size))
+            require(row.name == output and section is not None and
+                    (section.kind, section.flags) == MERGED_METADATA[output] and row.address == offset)
+            if output == ".ARM.attributes":
+                offset += section.size
 
 
 def verify_placements(path, bound, objects, selected, regions, failed):
     indices, consistent = validate_contributions(bound, objects, selected)
     require(consistent)
-    check_attempted_map(path, bound, regions, failed=failed)
     for row in bound.inputs:
         if not row.size or row.output == "discarded":
             continue
@@ -94,8 +111,11 @@ def verify_placements(path, bound, objects, selected, regions, failed):
         else:
             matches = indices.get((row.path, row.name, row.input_size))
             require(matches)
-            if row.output not in EXPECTED_REGION:
-                require(all(not objects[row.path].sections[i].flags & 2 for i in matches))
+            sections = [objects[row.path].sections[i] for i in matches]
+            require(all(bool(s.flags & 2) == (row.output in EXPECTED_REGION) for s in sections))
+    metadata_inputs = {key: objects[key[0]].sections[matches[0]] for key, matches in indices.items()
+                       if key[1] in MERGED_METADATA and len(matches) == 1}
+    check_attempted_map(path, bound, regions, failed=failed, metadata_inputs=metadata_inputs)
 
 
 def verify_link(root, work, trace, side, failed, regions):

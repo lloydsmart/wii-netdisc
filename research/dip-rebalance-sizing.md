@@ -39,7 +39,7 @@ set -euo pipefail
 read -rp 'Reviewed merged tooling SHA: ' rev
 read -rp 'Authorised implementation session: ' implementation
 read -rp 'Authorised independent review session: ' reviewer
-root="$HOME/.local/state/wii-netdisc/adr0013-pair-001"
+root="$HOME/.local/state/wii-netdisc/adr0013-pair-002"
 run_pair() {
   git --no-replace-objects cat-file -e "$rev:scripts/rebalance_local.sh" || return
   bash <(git --no-replace-objects show "$rev:scripts/rebalance_local.sh") "$@"
