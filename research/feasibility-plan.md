@@ -207,18 +207,29 @@ Reopen the search if a specific allocation record or trace surfaces.
 can attribute idle and transient physical reservations on the original-layout
 control through first DI return. A record from one owner, paired with an
 independent physical translation and lifetime evidence, could establish a
-conflict. First decide whether the owner can identify an existing base-DI
-heap record or record pair with a custodian, producer, target and installed
-content identities, named reservation or allocation, physical backing or
-independently correlatable translation, relevant lifetime or placement rule,
-capture interval, and access and disclosure terms. A description suffices
-for this decision. Private inspection needs separate authorisation. Suspend
-the heap investigation if no qualifying input is identified. Instrumentation
+conflict. The base-DI heap-record investigation is suspended. Reopen it only
+for an obtainable record or pair with a custodian, producer, installed target
+and content identities, named allocation or reservation, physical backing or
+correlatable translation, relevant lifetime or placement rule, capture interval,
+and access and disclosure terms. Private inspection needs separate approval. Instrumentation
 merits separate assessment only with a concrete producer, an independent
 original-control witness and a way to account for interference. If no credible
 route emerges, the owner may suspend this placement candidate while other
 Wii NetDisc work continues.
 [Observer comparison and decision criteria](ios57-v5918-observer-feasibility.md)
+
+**Kernel diagnostics and offline analysis (R0-03/05/06, 1 December 2026).**
+The public syscall table lists a flag-selected kernel printer. The idle-loop
+study includes IOS57 but ties its request word and printer to other revisions.
+No v5918 flag schema, physical allocation report or production capture is
+verified. The selected MLOAD logger defaults to off and excludes the memory
+buffer. Ask the owner for a description of an authorised original-Wii v5918
+stock TMD and matching boot content. If available, obtain explicit owner
+approval before accessing or preparing either input for the offline review of
+the diagnostic path and the loader's mapping and zero-fill bounds. A fixed conflict could rule out a page. Run-specific
+ownership and retirement still require independent evidence. If the inputs
+are unavailable, suspend this placement candidate.
+[Evidence, tooling and proposed private contract](ios57-v5918-kernel-diagnostics.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
