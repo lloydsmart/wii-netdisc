@@ -13,7 +13,7 @@ git --no-replace-objects rev-list --first-parent refs/remotes/origin/develop |
   awk -v rev="$rev" '$0 == rev { found = 1 } END { exit !found }'
 measured=e4e47eba2468d4fc9657c1122475fa0e4e04b580
 git --no-replace-objects diff --quiet "$measured" "$rev" -- research/experimental_selector/integration.patch tests/native_selector/fixture.c
-root="$HOME/.local/state/wii-netdisc/adr0013-pair-001"
+root="$HOME/.local/state/wii-netdisc/adr0013-pair-002"
 ev="$root/evidence"
 inputs="$ev/dip-sizing-inputs"
 temp=/home/runner/work/_temp

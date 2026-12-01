@@ -25,7 +25,7 @@ PINS = dict(source_revision=stock.REV, source_tar=stock.SOURCE_HASH, distributio
             preimages=pair.selector.PREIMAGES, postimages=pair.selector.PATCHED)
 PREP_RECORDS = ("provision.log", "retrieve.log", "uname.txt", "os-release.txt", "image.id",
                 "docker-version.txt", "image-inspect.json", "tools.txt")
-ROOT_NAME = "adr0013-pair-001"
+ROOT_NAME = "adr0013-pair-002"
 
 
 def mounts_for(root):
