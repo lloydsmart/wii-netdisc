@@ -26,7 +26,7 @@ check_host() {
 
 run=(docker run --rm --pull=never --platform linux/amd64 --read-only
   --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
-  --hostname adr0013 --log-driver=none --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
+  --hostname adr0013 --log-driver=none --tmpfs '/tmp:rw,nosuid,nodev,noexec,mode=1777'
   -e HOME=/tmp -e PATH=/usr/bin:/bin -e TZ=UTC -e LC_ALL=C)
 
 record() (
@@ -51,7 +51,7 @@ export_project() {
 }
 
 if [[ $mode == prepare ]]; then
-  [[ ( $# == 2 || $# == 4 ) && -n $1 && -n $2 && $1 != "$2" ]]
+  [[ ($# == 2 || $# == 4) && -n $1 && -n $2 && $1 != "$2" ]]
   ca_mount=()
   bundle_pin=default
   if [[ $# == 4 ]]; then
@@ -60,7 +60,7 @@ if [[ $mode == prepare ]]; then
     # Reject characters that can change Docker's CSV mount specification.
     [[ $bundle != *','* && $bundle != *'"'* && ! $bundle =~ [[:cntrl:]] ]]
     bundle_pin=$4
-    test "$(sha256sum < "$bundle")" = "$bundle_pin  -"
+    test "$(sha256sum <"$bundle")" = "$bundle_pin  -"
     ca_mount=(--mount "type=bind,src=$bundle,dst=/run/retrieval-ca.pem,readonly,bind-recursive=disabled")
   fi
   test "$(id -u)" != 0
@@ -145,7 +145,7 @@ RETRIEVE
   exit
 fi
 
-[[ $# == 2 && ( $mode == build || $mode == review ) ]]
+[[ $# == 2 && ($mode == build || $mode == review) ]]
 check_host layout
 # Re-derive the export from the actual commit, including the host launcher.
 export_project | cmp - "$root/project.tar"

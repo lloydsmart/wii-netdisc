@@ -1,6 +1,6 @@
 # Wii NetDisc
 
-[![CI (develop)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/ci.yml/badge.svg?branch=develop&event=push)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/ci.yml)
+[![CI (develop)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/codeql.yml/badge.svg?branch=develop&event=push)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/codeql.yml)
 [![Licence: GPL-3.0-only](https://img.shields.io/badge/Licence-GPL--3.0--only-blue.svg)](LICENSE)
 [![Status: research](https://img.shields.io/badge/status-research-yellow.svg)](research/feasibility-plan.md)
 

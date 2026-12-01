@@ -1,32 +1,197 @@
-name: CodeQL
+name: CI
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited]
     branches: [develop, main]
   push:
     branches: [develop, main]
+  merge_group:
   schedule:
     - cron: '23 4 * * 3' # Wednesday at 04:23 UTC
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ github.event_name == 'pull_request' && github.run_attempt == '1' &&
+    github.event.pull_request.number && github.base_ref && github.event.pull_request.base.sha &&
+    github.event.pull_request.head.sha && github.sha &&
+    format('ci-pr-{0}-{1}-{2}-{3}-{4}', github.event.pull_request.number, github.base_ref,
+    github.event.pull_request.base.sha, github.event.pull_request.head.sha, github.sha) ||
+    format('ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
+  detect:
+    name: Select checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.select.outputs.plan }}
+      attempt: ${{ steps.select.outputs.attempt }}
+      identity: ${{ steps.select.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build validation plan
+        id: select
+        run: python3 -B scripts/ci_changes.py
+
+  hygiene:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check repository hygiene
+        run: make hygiene
+
+  classifier:
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/ci-tools.yml
+    with:
+      target: test-ci
+
+  markdown:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'markdown') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+
+  actions:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'actions') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # v1.7.12
+        with:
+          args: -color -shellcheck shellcheck
+
+  lint_python:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'python') }}
+    uses: ./.github/workflows/ci-tools.yml
+    with:
+      target: lint-python
+
+  lint_c:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'c') }}
+    uses: ./.github/workflows/ci-tools.yml
+    with:
+      target: lint-c
+
+  lint_yaml:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'yaml') }}
+    uses: ./.github/workflows/ci-tools.yml
+    with:
+      target: lint-yaml
+
+  lint_shell:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).quality, 'shell') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint shell scripts
+        run: make shell-tools && PATH=/usr/bin:$PATH make lint-shell
+
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Review dependencies
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  test_tcp:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'tcp') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: tcp
+
+  test_fixture:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'fixture') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: fixture
+
+  test_dip:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'dip') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: dip
+
+  test_other:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'other') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: other
+
+  test_local_attribution:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'local-attribution') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: local-attribution
+
+  test_rebalance:
+    needs: detect
+    if: ${{ contains(fromJSON(needs.detect.outputs.plan).tests, 'rebalance') }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: rebalance
+
   analyze:
-    name: Analyze (${{ matrix.language }})
+    needs: detect
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'schedule' || github.base_ref == 'develop' || needs.detect.result != 'success' ||
+      fromJSON(needs.detect.outputs.plan || '{}').languages[0] != null) }}
+    name: ${{ matrix.language && format('Analyze ({0})', matrix.language) || 'CodeQL not selected' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       security-events: write
+    outputs:
+      actions: ${{ steps.receipt.outputs.actions }}
+      c-cpp: ${{ steps.receipt.outputs.c-cpp }}
+      python: ${{ steps.receipt.outputs.python }}
     strategy:
       fail-fast: false
       matrix:
-        language: [c-cpp, python, actions]
+        language: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.base_ref == 'develop' || needs.detect.result != 'success')
+          && '{"languages":["actions","c-cpp","python"]}' || needs.detect.outputs.plan).languages }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +206,70 @@ jobs:
           queries: security-extended
 
       - name: Analyze and upload results
+        id: analyze
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+
+      - name: Record CodeQL upload receipt
+        id: receipt
+        shell: python
+        env:
+          LANGUAGE: ${{ matrix.language }}
+          CHECK_ID: ${{ job.check_run_id }}
+          SARIF_ID: ${{ steps.analyze.outputs.sarif-id }}
+        run: |
+          import os
+
+          if not os.environ.get("SARIF_ID", "").strip():
+              raise SystemExit("CodeQL returned no SARIF upload ID")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("{LANGUAGE}={GITHUB_RUN_ATTEMPT}:{CHECK_ID}".format_map(os.environ), file=output)
+
+      - if: ${{ always() && github.event_name == 'schedule' }}
+        name: Record weekly coverage
+        env:
+          LANGUAGE: ${{ matrix.language }}
+          CONCLUSION: ${{ job.status }}
+        run: |
+          printf 'Weekly full CodeQL scan of the default branch at %s · %s · %s\n' \
+            "$GITHUB_SHA" "$LANGUAGE" "$CONCLUSION" >> "$GITHUB_STEP_SUMMARY"
+
+  result:
+    name: Repository checks
+    needs:
+      - detect
+      - hygiene
+      - classifier
+      - markdown
+      - actions
+      - lint_python
+      - lint_c
+      - lint_yaml
+      - lint_shell
+      - test_tcp
+      - test_fixture
+      - test_dip
+      - test_other
+      - test_local_attribution
+      - test_rebalance
+      - review
+      - analyze
+    if: ${{ always() }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify repository checks
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RESULT_CHECK_ID: ${{ job.check_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.ci_result

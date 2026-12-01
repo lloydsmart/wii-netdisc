@@ -419,7 +419,9 @@ class SelectorSizingTests(unittest.TestCase):
         self.assertLess(contents.index('git rev-parse --abbrev-ref HEAD'), contents.index("sudo apt-get"))
         self.assertEqual([line.strip() for line in contents.splitlines() if line.strip().startswith("path:")],
                          ["path: ${{ runner.temp }}/dip-sizing-public/sizing.jsonl"])
-        self.assertNotIn("experimental-selector-sizing", (ROOT / ".github/workflows/ci.yml").read_text())
+        for workflow_name in ("ci.yml", "codeql.yml"):
+            automatic = ROOT / ".github/workflows" / workflow_name
+            self.assertNotIn("experimental-selector-sizing", automatic.read_text())
         with patch.dict(os.environ, env), patch.object(subprocess, "check_output", return_value=sha), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
                 patch.object(pair, "main") as compile_pair, self.assertRaisesRegex(ValueError, "detached"):
