@@ -51,7 +51,18 @@ export_project() {
 }
 
 if [[ $mode == prepare ]]; then
-  [[ $# == 2 && -n $1 && -n $2 && $1 != "$2" ]]
+  [[ ( $# == 2 || $# == 4 ) && -n $1 && -n $2 && $1 != "$2" ]]
+  ca_mount=()
+  bundle_pin=default
+  if [[ $# == 4 ]]; then
+    [[ $4 =~ ^[0-9a-f]{64}$ && -f $3 && -r $3 ]]
+    IFS= read -r -d '' bundle < <(realpath -ez -- "$3")
+    # Reject characters that can change Docker's CSV mount specification.
+    [[ $bundle != *','* && $bundle != *'"'* && ! $bundle =~ [[:cntrl:]] ]]
+    bundle_pin=$4
+    test "$(sha256sum < "$bundle")" = "$bundle_pin  -"
+    ca_mount=(--mount "type=bind,src=$bundle,dst=/run/retrieval-ca.pem,readonly,bind-recursive=disabled")
+  fi
   test "$(id -u)" != 0
   test "$(realpath -m "$root")" = "$root"
   mkdir -p "$(dirname "$root")"
@@ -74,7 +85,7 @@ if (item['Id'], item['Os'], item['Architecture']) != (sys.argv[2], 'linux', 'amd
 IMAGE
   echo "$image" >"$inputs/image.id"
   record "$inputs/retrieve.log" "${run[@]}" --network=bridge --mount "type=bind,src=$inputs,dst=/inputs" \
-    -w /inputs -i "$image" bash -seuC <<'RETRIEVE'
+    "${ca_mount[@]}" -w /inputs -i "$image" bash -seuC -- "$bundle_pin" <<'RETRIEVE'
 umask 077
 rev=33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7
 git init -q d2x
@@ -82,8 +93,40 @@ git -C d2x fetch --depth=1 --no-tags https://github.com/wiidev/d2x-cios.git "$re
 test "$(git --no-replace-objects -C d2x show -s --format='%H %T %ct' "$rev")" = \
   "$rev b8e661b6535beb1d777ac21d25d25623bb5f0668 1742677801"
 git --no-replace-objects -C d2x archive --format=tar -o /inputs/selected.tar "$rev" source/cios-lib source/dip-plugin stripios_src
+ca_args=()
+if [[ $1 == default ]]; then
+  echo 'release download trust: default'
+else
+  # Use one private snapshot for verification and curl, even if the host file changes.
+  cp /run/retrieval-ca.pem /tmp/retrieval-ca.pem
+  printf '%s  /tmp/retrieval-ca.pem\n' "$1" | sha256sum -c -
+  python3 - "$1" <<'TRUST'
+import hashlib, re, ssl, sys
+from pathlib import Path
+
+standard = Path("/etc/ssl/certs/ca-certificates.crt").read_bytes()
+bundle = Path("/tmp/retrieval-ca.pem").read_bytes()
+if not standard or not bundle.startswith(standard):
+    sys.exit("bundle differs from image roots")
+pem = bundle[len(standard):].strip()
+if not re.fullmatch(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
+    sys.exit("expected one additional PEM certificate")
+root = ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.load_verify_locations(cadata=pem.decode("ascii"))
+if context.get_ca_certs(binary_form=True) != [root]:
+    sys.exit("expected an additional CA certificate")
+image_trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+image_trust.load_verify_locations(cadata=standard.decode("ascii"))
+if root in image_trust.get_ca_certs(binary_form=True):
+    sys.exit("additional CA is already in image trust")
+print("release download trust: supplemental", "bundle-sha256", sys.argv[1],
+      "root-der-sha256", hashlib.sha256(root).hexdigest())
+TRUST
+  ca_args=(--cacert /tmp/retrieval-ca.pem)
+fi
 url=https://github.com/Leseratte10/compile-devkitARM-r32/releases/download/2020-02-20
-curl -fLsS --retry 2 --connect-timeout 15 --max-time 90 "$url/devkitARM-r32-linux_debian-buster.tar.gz" -o r32.tar.gz
+curl -q -fLsS --proto =https --proto-redir =https "${ca_args[@]}" --retry 2 --connect-timeout 15 --max-time 90 "$url/devkitARM-r32-linux_debian-buster.tar.gz" -o r32.tar.gz
 sha256sum -c <<'PINS'
 b6c8bd6cbe179a7155879fa3eace86af475fe80146b7bab9f2647f6f2303575c  selected.tar
 7ca6fafef13876e2e565b4421e2d240c4532c7f0d15f4ffe1e2ed3c485748cd6  r32.tar.gz

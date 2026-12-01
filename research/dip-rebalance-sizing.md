@@ -47,6 +47,25 @@ run_pair() {
 run_pair prepare "$rev" "$implementation" "$reviewer"
 ```
 
+For supplemental trust, replace the final preparation invocation above with
+`run_pair prepare "$rev" "$implementation" "$reviewer" "$bundle" "$bundle_sha256"`.
+During separately authorised preparation, obtain the additional root through the
+owner's trusted channel and independently confirm its DER SHA-256 fingerprint.
+Append its PEM certificate to the exact bytes of the immutable derivative's
+`/etc/ssl/certs/ca-certificates.crt`. Keep this file private, outside experiment
+scratch. Use a path free of commas, double quotes and control characters.
+Have the owner approve the tooling revision, root fingerprint and SHA-256 of the
+complete bundle before the disposable release-redirect TLS preflight and
+scratch reservation. Keep concrete values and host paths private.
+
+The launcher checks the approved digest before reservation. Only retrieval
+mounts the bundle read-only, verifies a private snapshot and uses that snapshot
+for the HTTPS release download. Git uses the image trust configuration. Compare
+the trust mode and, for supplemental trust, both fingerprints in the private
+`retrieve.log` with the owner's approval before accepting the populated plan.
+The plan seals that log by SHA-256. The CA snapshot disappears with the
+retrieval container. Measurement and review use their existing offline mounts.
+
 Inspect the exact populated `plan.json`, its SHA-256, the successful preparation
 records, source and tool pins, local package/tool versions, host kernel,
 directory identities, revision-bound project tar, access list and mounts. Record

@@ -509,7 +509,7 @@ show) cat "$MODEL/project/${2#*:}" ;;
 archive) cat "$MODEL/project.tar" ;;
 *) exit 98 ;;
 esac""",
-                "docker": 'echo "$1" >> "$CALLS"\nif [ "$1" = image ]; then echo "linux/amd64 $IMAGE"; fi',
+                "docker": 'case "$*" in *retrieval-ca*|*--cacert*) exit 97 ;; esac\necho "$1" >> "$CALLS"\nif [ "$1" = image ]; then echo "linux/amd64 $IMAGE"; fi',
             }.items():
                 command = commands/name
                 command.write_text("#!/bin/sh\n"+body+"\n")
@@ -562,3 +562,112 @@ esac""",
             launch("review", "reader", seal)
             planfile.write_bytes(raw)
             launch("review", "reader", seal, valid=True)
+
+
+class RetrievalTrustTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.root = self.home/".local/state/wii-netdisc"/local.ROOT_NAME
+        self.launcher = pair.stock.ROOT/"scripts/rebalance_local.sh"
+        self.rev = "1"*40
+        self.bundle = self.home/"bundle with space.pem"
+        commands = self.home/"bin"
+        commands.mkdir()
+        self.env = dict(os.environ, PATH=str(commands)+":"+os.defpath, HOME=str(self.home),
+                        REV=self.rev, IMAGE=local.IMAGE)
+        programs = {
+            "id": "echo 1000",
+            "git": """if [ "$1" = --no-replace-objects ]; then shift; fi
+case "$1" in
+rev-parse|rev-list|get-tar-commit-id) echo "$REV" ;;
+diff|archive|show) exit 0 ;;
+*) exit 1 ;;
+esac""",
+            "tar": "exit 0",
+            "docker": """echo "$1" >> "$HOME/docker.calls"
+case "$1" in
+version) echo fixture ;;
+image) printf '[{"Id":"%s","Os":"linux","Architecture":"amd64"}]' "$IMAGE" ;;
+run) printf '%s\\n' "$@" > "$HOME/args"; cat > "$HOME/retrieve"; exit 77 ;;
+*) exit 1 ;;
+esac""",
+        }
+        for name, script in programs.items():
+            path = commands/name
+            path.write_text("#!/bin/sh\n"+script+"\n")
+            path.chmod(0o700)
+
+    def launch(self, *extra):
+        return subprocess.run(["bash", self.launcher, "prepare", self.rev, "writer", "reader", *extra],
+                              cwd=self.home, env=self.env, capture_output=True).returncode
+
+    def test_prepare_rejects_invalid_bundle_before_reservation(self):
+        self.bundle.write_text("fixture")
+        pin = pair.stock.digest(self.bundle)
+        for args in ((self.bundle,), ("", pin), (self.bundle, "invalid"), (self.bundle, "0"*64),
+                     (self.home/"missing", pin), (self.home, pin)):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.launch(*args), 0)
+                self.assertFalse(self.root.exists())
+                self.assertFalse((self.home/"docker.calls").exists())
+
+    def release_step(self, supplemental, changed=False):
+        pin = pair.stock.digest(self.bundle) if supplemental else "default"
+        self.assertEqual(self.launch(*([self.bundle, pin] if supplemental else [])), 77)
+        argv = (self.home/"args").read_text().splitlines()
+        self.assertEqual(argv[-1], pin)
+        ca_mount = f"type=bind,src={self.bundle},dst=/run/retrieval-ca.pem,readonly,bind-recursive=disabled"
+        self.assertEqual([arg for arg in argv if "retrieval-ca" in arg], [ca_mount] if supplemental else [])
+        script = (self.home/"retrieve").read_text()
+        # Run the captured container script with synthetic mount targets and no network commands.
+        script = script.replace("/run/retrieval-ca.pem", str(self.home/"mounted"))
+        script = script.replace("/tmp/retrieval-ca.pem", str(self.home/"snapshot"))
+        script = script.replace("/etc/ssl/certs/ca-certificates.crt", str(self.home/"base"))
+        if supplemental:
+            (self.home/"mounted").write_bytes(b"changed" if changed else self.bundle.read_bytes())
+        prefix = """git() {
+  if [[ "$*" == *"--format="* ]]; then
+    echo '33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7 b8e661b6535beb1d777ac21d25d25623bb5f0668 1742677801'
+  fi
+}
+curl() { printf '%s\\n' "$@" > curl.args; }
+"""
+        result = subprocess.run(["bash", "-seuC", "--", pin], cwd=self.home, env=self.env,
+                                input=prefix+script, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        args = self.home/"curl.args"
+        if changed:
+            self.assertFalse(args.exists())
+            self.assertNotIn("release download trust:", result.stdout)
+            return
+        curl = args.read_text().splitlines()
+        ca = ["--cacert", str(self.home/"snapshot")] if supplemental else []
+        self.assertEqual(curl[:6+len(ca)], ["-q", "-fLsS", "--proto", "=https", "--proto-redir", "=https", *ca])
+        self.assertNotIn("-k", curl)
+        self.assertNotIn("--insecure", curl)
+        for name, digest in (("selected.tar", pair.stock.SOURCE_HASH), ("r32.tar.gz", pair.stock.R32_HASH)):
+            self.assertIn(digest+"  "+name, script)
+            self.assertIn(name+": FAILED", result.stdout)
+        return result.stdout
+
+    def test_default_release_trust(self):
+        self.assertIn("release download trust: default", self.release_step(False))
+
+    def test_changed_mounted_bundle_stops_before_curl(self):
+        self.bundle.write_bytes(b"approved bytes")
+        self.release_step(True, changed=True)
+
+    def test_supplemental_release_trust(self):
+        certs = []
+        for name in ("base", "additional"):
+            cert = self.home/name
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                            "-nodes", "-subj", "/CN="+name, "-addext", "basicConstraints=critical,CA:TRUE",
+                            "-keyout", os.devnull, "-out", cert], check=True, capture_output=True)
+            certs.append(cert.read_bytes())
+        self.bundle.write_bytes(b"".join(certs))
+        der = subprocess.check_output(["openssl", "x509", "-in", self.home/"additional", "-outform", "DER"])
+        self.assertIn("release download trust: supplemental bundle-sha256 "+pair.stock.digest(self.bundle)
+                      +" root-der-sha256 "+hashlib.sha256(der).hexdigest(), self.release_step(True))
