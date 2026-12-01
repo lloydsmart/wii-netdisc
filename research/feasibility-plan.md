@@ -183,6 +183,23 @@ the measurement and disclosure terms of [ADR 0013](../docs/decisions/0013-dip-re
 Implementation, preparation and execution each require separate approval.
 Original IOS57 mapping and lifetime remain open. [Placement findings](selector-footprint-attribution.md#local-result-and-placement-follow-up)
 
+**ADR 0013 static fit and runtime evidence (R0-03/06, 1 December 2026).**
+The complete ADR 0013 selector occupied 8,932 executable and 246,976 writable
+bytes, leaving 3,356 and 11,072 bytes respectively. Independent placement and
+retained-instruction review passed. The layout identifies two affected
+MEM2 pages. The source traces include a stack-local configuration header,
+a separate BSS fragment list, physical-read outputs and DI sector scratch.
+Their physical destinations and overlap with either page remain unverified.
+Ownership, normal base-DI instruction fetch, startup writes, alias coherence,
+live caller stack margin and retirement before reuse remain open on IOS57 v5918.
+First investigate existing public target records whose provenance ties them to
+the selected recipe and relevant lifetimes. A confirmed incompatible claim
+on the same physical backing would block the placement. If those records leave
+ownership open, passive observation on the original layout would require
+separate feasibility and recovery review and owner authorisation.
+[Merged ADR 0013 result](dip-rebalance-sizing-results.md) ·
+[Runtime placement claim ledger](ios57-v5918-dip-runtime-placement.md)
+
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
 and watchdog progress, Ethernet dependencies and game-network lifecycle on
@@ -192,7 +209,8 @@ Architecture selection and further implementation require a separate decision.
 R0 remains open and the hardware recovery gate remains closed. Upstream
 build scripts remain outside R0 except for the measurements scoped by
 ADRs 0003, 0005, 0006 and 0007, the selector amendments in 0008 and 0009,
-and the attribution work scoped by ADRs 0010 through 0012.
+the attribution work scoped by ADRs 0010 through 0012, and the completed
+static measurement under ADR 0013.
 
 ### Exit criteria
 
