@@ -78,6 +78,10 @@ def verify_execution(listing, expected, languages, receipts, run, repo, result_c
     if not languages:
         inventory["CodeQL not selected"] = ("skipped", ())
         aliases["analyze"] = "CodeQL not selected"
+        # The jobs API can return the skipped matrix's literal name without the ${{ }}.
+        aliases[
+            "matrix.language && format('Analyze ({0})', matrix.language) || 'CodeQL not selected'"
+        ] = "CodeQL not selected"
     inventory["Repository checks"] = (None, ())
 
     jobs = listing["jobs"]
