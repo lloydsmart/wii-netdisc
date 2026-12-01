@@ -4,7 +4,11 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 import re
 
-from .experimental_dip_evidence import CHECKLIST, REQUIRED_PATHS, SYMBOLS
+from .experimental_dip_evidence import (
+    CHECKLIST as CHECKLIST,
+    REQUIRED_PATHS as REQUIRED_PATHS,
+    SYMBOLS,
+)
 
 
 @dataclass(frozen=True)

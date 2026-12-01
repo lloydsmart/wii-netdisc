@@ -12,7 +12,10 @@ import sys
 from . import experimental_adapter as adapter
 from . import experimental_dip_build as paired
 from . import experimental_dip_evidence as direct
-from .experimental_adapter import layout_evidence, literal_evidence
+from .experimental_adapter import (
+    layout_evidence as layout_evidence,
+    literal_evidence as literal_evidence,
+)
 
 FIXTURE = direct.stock.ROOT / "research/experimental_selector"
 PREIMAGES = {

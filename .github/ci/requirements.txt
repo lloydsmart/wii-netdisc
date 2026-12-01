@@ -1,0 +1,6 @@
+# CI wheels for CPython 3.12 on Linux x86_64.
+clang-format==18.1.8 --hash=sha256:2de122b8aa78ba49e326f974131caab2c79f4ae877c227cd4e3e5d82a98d21e5
+pathspec==0.12.1 --hash=sha256:a0d503e138a4c123b27490a4f7beda6a01c6f288df0e4a8b79c7eb0dc7b4cc08
+-r requirements-workflows.txt
+ruff==0.14.6 --hash=sha256:167843a6f78680746d7e226f255d920aeed5e4ad9c03258094a2d49d3028b105
+yamllint==1.37.1 --hash=sha256:364f0d79e81409f591e323725e6a9f4504c8699ddf2d7263d8d2b539cd66a583

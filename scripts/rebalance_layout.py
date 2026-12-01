@@ -1,6 +1,5 @@
 """Private original/converted image reconciliation for the two ADR 0013 layouts."""
 
-from collections import defaultdict
 import re
 import struct
 from typing import NamedTuple

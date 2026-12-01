@@ -1,45 +1,28 @@
-name: CI
+name: PC fixture tests
 
 on:
-  pull_request:
-    branches: [develop, main]
-  push:
-    branches: [develop, main]
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  repository:
-    name: Repository checks
+  test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check repository hygiene
-        run: python3 scripts/check-repository.py
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-
-      - name: Test PC TCP diagnostic peer
-        run: timeout 30s python3 -B -m unittest discover -s tests -p 'test_tcp_peer.py' -v
-
-      - name: Test PC-only diagnostic fixture simulation
-        run: timeout 30s python3 -B -m unittest discover -s tests -p 'test_fixture_sim.py' -v
-
-      - name: Retrieve pinned source for the native selector fixture
+      - if: inputs.suite == 'dip'
+        name: Retrieve the public native fixture input
         run: |
           git init --bare "$RUNNER_TEMP/selector-input.git"
           git -C "$RUNNER_TEMP/selector-input.git" fetch --depth=1 --no-tags https://github.com/wiidev/d2x-cios.git \
@@ -47,16 +30,12 @@ jobs:
           git --no-replace-objects -C "$RUNNER_TEMP/selector-input.git" archive --format=tar \
             -o "$RUNNER_TEMP/selector-input.tar" 33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7 \
             source/cios-lib source/dip-plugin stripios_src
-
-      - name: Test PC-only sizing, attribution and native probe fixtures
+      - name: Run PC test suite
         env:
+          SUITE: ${{ inputs.suite }}
           SELECTOR_SOURCE_TAR: ${{ runner.temp }}/selector-input.tar
-        run: timeout 120s python3 -B -m unittest discover -s tests -p 'test_*dip.py' -v
-
-      - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
-
-      - name: Lint workflows
-        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # v1.7.12
-        with:
-          args: -color
+        run: |
+          case "$SUITE" in
+            tcp|fixture|dip|local-attribution|rebalance|other) make "test-$SUITE" ;;
+            *) echo "Unknown PC test suite" >&2; exit 1 ;;
+          esac
