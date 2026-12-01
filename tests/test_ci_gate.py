@@ -23,6 +23,10 @@ REPO = "example/research"
 HEAD = "1" * 40
 BASE = "2" * 40
 MERGE = "3" * 40
+# Jobs API name for the skipped matrix in run 46752394546, attempt 1.
+SKIPPED_ANALYSIS_EXPRESSION = (
+    "matrix.language && format('Analyze ({0})', matrix.language) || 'CodeQL not selected'"
+)
 
 
 def workflow(name):
@@ -162,7 +166,7 @@ class Wiring(unittest.TestCase):
         )
         self.assertEqual(
             job["name"],
-            "${{ matrix.language && format('Analyze ({0})', matrix.language) || 'CodeQL not selected' }}",
+            "${{ " + SKIPPED_ANALYSIS_EXPRESSION + " }}",
         )
         self.assertEqual(
             job["outputs"],
@@ -589,6 +593,7 @@ class ExecutionEvidence(unittest.TestCase):
             {"name": other["name"]},
             {"name": "Other job"},
             {"name": "Analyze (unknown)"},
+            {"name": SKIPPED_ANALYSIS_EXPRESSION},
         ):
             with patch.dict(python, change), self.assertRaises(gate.EvidenceError):
                 self.verify()
@@ -682,6 +687,35 @@ class ExecutionEvidence(unittest.TestCase):
                 ):
                     with patch.dict(skipped, change), self.assertRaises(gate.EvidenceError):
                         self.verify()
+
+    def test_skipped_matrix_expression_on_documentation_push(self):
+        self.set_event("push")
+        self.diff.side_effect = None
+        self.diff.return_value = [ci.classify("research/ios57-v5918-kernel-diagnostics.md")]
+        self.plan, _, _ = ci.plan(self.event, self.data, self.sha, self.ref)
+        self.assertEqual(self.plan["languages"], [])
+        self.complete_attempt(1)
+        skipped = self.job("CodeQL not selected")
+        skipped["name"] = SKIPPED_ANALYSIS_EXPRESSION
+        self.verify()
+
+        for change, error in (
+            ({"name": "${{ " + SKIPPED_ANALYSIS_EXPRESSION + " }}"}, "job name"),
+            ({"status": "in_progress"}, "Unexpected job result"),
+            ({"conclusion": "success"}, "Unexpected job result"),
+            ({"steps": [{"name": "Run tool"}]}, "Skipped job contains execution steps"),
+        ):
+            with self.subTest(change=change), patch.dict(skipped, change):
+                with self.assertRaisesRegex(gate.EvidenceError, error):
+                    self.verify()
+        # Replace another skipped job to keep the inventory count and identities valid.
+        for duplicate in ("analyze", "CodeQL not selected"):
+            with patch.dict(self.job("review"), name=duplicate):
+                with self.assertRaisesRegex(gate.EvidenceError, "duplicate workflow job name"):
+                    self.verify()
+        with patch.dict(self.receipts, python="1:123"):
+            with self.assertRaisesRegex(gate.EvidenceError, "unexpected CodeQL receipt"):
+                self.verify()
 
     def test_each_mandatory_event_selection_is_enforced_independently(self):
         self.diff.side_effect = None
