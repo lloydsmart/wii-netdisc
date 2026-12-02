@@ -221,15 +221,31 @@ Wii NetDisc work continues.
 **Kernel diagnostics and offline analysis (R0-03/05/06, 1 December 2026).**
 The public syscall table lists a flag-selected kernel printer. The idle-loop
 study includes IOS57 but ties its request word and printer to other revisions.
-No v5918 flag schema, physical allocation report or production capture is
-verified. The selected MLOAD logger defaults to off and excludes the memory
-buffer. Ask the owner for a description of an authorised original-Wii v5918
-stock TMD and matching boot content. If available, obtain explicit owner
-approval before accessing or preparing either input for the offline review of
-the diagnostic path and the loader's mapping and zero-fill bounds. A fixed conflict could rule out a page. Run-specific
-ownership and retirement still require independent evidence. If the inputs
-are unavailable, suspend this placement candidate.
-[Evidence, tooling and proposed private contract](ios57-v5918-kernel-diagnostics.md)
+The public evidence left the v5918 flag meanings and production capture open.
+The selected MLOAD logger defaults to off and excludes the memory buffer.
+The study proposed a private offline review of the diagnostic path and the
+loader's mapping and zero-fill bounds using the stock TMD and boot content.
+[Evidence, tooling and original private review proposal](ios57-v5918-kernel-diagnostics.md)
+
+**Owner-reported offline analysis (R0-03/05/06, 2 December 2026).** On stock
+IOS57 v5918, syscall `0x4B` directly selects diagnostic routines. The inspected
+text path ends at a semihosting request whose stock SVC handler immediately
+returns. A retail receiver remains unverified. ES enumerates non-boot TMD
+contents and calls `LaunchRM`. On the successful ordinary LOAD path the
+mapping length rounds up to a multiple of 4 KiB and the explicit clear ends
+at the declared memory extent. Under the reported stock rule, the mapping
+request for the measured DIPP layout covers the whole high page. Effective
+mapping on the selected d2x installation remains unverified.
+Its first 1,216 bytes belong to the
+startup stack in BSS and fall inside the clear. The trailing 2,880 bytes lie
+beyond it. Ownership of all 4,096 bytes remains open, as do normal low-page
+fetch, coherency, live DI stack margin and safe retirement.
+The proposed next decision is whether to authorise a bounded
+review of stock-to-d2x loader equivalence at DIPP loading, accounting for
+boot edits, active patches and installed content order. ADR 0013 retains
+its successful static-fit verdict. Runtime adoption remains unauthorised.
+[Offline results and limits of the private evidence](ios57-v5918-offline-analysis-results.md) ·
+[ADR 0013 runtime gate](../docs/decisions/0013-dip-rebalance-sizing.md#runtime-gate)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
