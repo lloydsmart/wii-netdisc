@@ -240,12 +240,31 @@ Its first 1,216 bytes belong to the
 startup stack in BSS and fall inside the clear. The trailing 2,880 bytes lie
 beyond it. Ownership of all 4,096 bytes remains open, as do normal low-page
 fetch, coherency, live DI stack margin and safe retirement.
-The proposed next decision is whether to authorise a bounded
-review of stock-to-d2x loader equivalence at DIPP loading, accounting for
-boot edits, active patches and installed content order. ADR 0013 retains
+That analysis proposed a bounded review of stock-to-d2x loader equivalence
+at DIPP loading, accounting for boot edits, active patches and installed
+content order. ADR 0013 retains
 its successful static-fit verdict. Runtime adoption remains unauthorised.
 [Offline results and limits of the private evidence](ios57-v5918-offline-analysis-results.md) ·
 [ADR 0013 runtime gate](../docs/decisions/0013-dip-rebalance-sizing.md#runtime-gate)
+
+**Stock-to-d2x loader equivalence (R0-03/05/06, 2 December 2026).** The owner
+nominated a pinned reference installer and verified the stock CID order
+and indices used in the prediction. The owner-operated bounded comparison
+found no recognised overlap or cross-reference between translated patch
+ranges and the inspected loader slice. The result strengthens the
+conditional stock rule. It leaves
+the generated and installed manifest, runtime patch activation, indirect
+dependencies and effective mappings unresolved. The high-page calculation
+remains a request for 4,096 bytes with the first 1,216 bytes in the explicit
+clear and the trailing 2,880 outside it on the reported success path.
+Table initialisation, cache writebacks, aliases and other agents can cause
+accesses outside that clear. Physical backing and ownership remain unresolved
+across all 4,096 bytes.
+Defer manifest verification to a separately authorised packaging milestone.
+Propose that the owner suspend the placement candidate pending a credible
+physical ownership and runtime validation route while independent R0
+investigations continue. The suspension decision is pending.
+[Loader equivalence and evidence limits](ios57-v5918-loader-equivalence.md)
 
 Fakemote demonstrates retaining an original IPC message and acknowledging
 it after data publication. Safe deferred WFS replies, continued EHCI/SDHC
