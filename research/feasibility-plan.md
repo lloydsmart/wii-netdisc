@@ -10,10 +10,23 @@ internals, the transport placement decision and the R0 exit criteria remain open
 
 ## Objective
 
-Determine whether a reusable Wii runtime could provide read-only disc access over
-wired Ethernet using NBD and d2x. Preserve the historical preference for standard
-protocols, existing frontends and ISO-first scope, while allowing an evidence-based
-no-go result or a different architecture.
+The first test of a reusable Wii runtime is whether one unmodified game can
+read an explicitly selected raw ISO over wired Ethernet through standard
+read-only NBD and d2x. The owner
+permits replacing local game loading in the experimental cIOS. A
+small trusted launcher is acceptable. Preserve USB/controller and SD services
+needed for Ethernet and launch. Existing frontend integration can follow.
+
+**Recommended PC experiment (2 December 2026).** Repurpose the USB WFS disc
+provider inside EHCI and keep DIPP byte-for-byte stock. Test the real DIPP
+client and replacement dispatcher with a pinned nbdkit server, then size one
+matched stock/replacement EHCI pair against the stock control's occupied LOAD
+pages. Report the supported read size and peak live resources alongside the
+static spans. The owner accepted ADR 0014 on 2 December 2026 after independent re-review.
+FRAG remains an alternative. The ADR 0013 selector retains its successful
+static-fit verdict as a fallback. R0 remains open and the hardware recovery
+gate remains closed. [Replacement investigation](stock-dipp-ehci-replacement.md) ·
+[Accepted experiment and approval gates](../docs/decisions/0014-stock-dipp-ehci-network-backend.md)
 
 ## Milestone R0: Source-level feasibility
 
@@ -290,10 +303,13 @@ static measurement under ADR 0013.
 
 This is a proposal, **not current authorisation or a demonstrated capability**:
 
-1. Validate bounded, read-only byte-range requests against synthetic server data,
-   including truncation, disconnects, invalid offsets and timeouts.
-2. After a separate hardware plan and explicit approval, assess one authorised raw
-   ISO over wired Ethernet from a standard, unmodified NBD server.
+1. Subject to ADR 0014’s separate approvals, validate
+   bounded WFS reads on synthetic data and measure the complete EHCI provider.
+   Include dispatch during a pending read, peer failure and safe buffer retirement.
+2. After a separate hardware plan and explicit approval, assess one authorised
+   single-layer ISO over wired Ethernet from a standard, unmodified NBD server.
+   Measure the title's maximum WFS request and observe partition reads and
+   failure propagation across handoff.
 3. Record the exact environment, observed behaviour and limitations.
 
 Direct WBFS support, game/export discovery, GUI work, RetroMount integration and
