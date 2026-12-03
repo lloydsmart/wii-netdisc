@@ -96,6 +96,118 @@ class EHCIInputTests(unittest.TestCase):
                 expected.extend(b"\n")
             self.assertEqual(inc, expected)
 
+    def test_private_controller_state_layout(self):
+        with self.public_trees() as (original, replacement, work):
+            source = work / "layout.c"
+            # ILP32 compile-only check on the development machine. Compare every
+            # software field with its offset in the pinned stock declaration.
+            stock_dir = original / footprint.EHCI / "tinyehci"
+            header = (stock_dir / "ehci.h").read_text()
+            start = header.index("struct ehci_hcd {")
+            end = header.index("\n};", start) + 3
+            stock_state = header[start:end].replace("struct ehci_hcd {", "struct stock_hcd {", 1)
+            fields = (
+                "_regs caps regs debug device hcs_params async asyncqh qtds qtd_used "
+                "next_statechange command periodic periodic_dma num_port devices ctrl_buffer"
+            ).split()
+            source.write_text(
+                '#include "ehci_types.h"\n#include "ehci.h"\n'
+                + stock_state
+                + '\n_Static_assert(sizeof(void *) == 4, "ILP32");\n'
+                + '_Static_assert(sizeof(struct stock_hcd) == 252, "stock state");\n'
+                + '_Static_assert(sizeof(struct ehci_hcd) == 256, "private state");\n'
+                + '_Static_assert(_Alignof(struct ehci_hcd) == 8, "private alignment");\n'
+                + "".join(
+                    f"_Static_assert(__builtin_offsetof(struct ehci_hcd, {f}) == "
+                    f'__builtin_offsetof(struct stock_hcd, {f}), "{f}");\n'
+                    for f in fields
+                )
+            )
+            # Exclude changes to hardware descriptors and registers elsewhere in the header.
+            patched_dir = replacement / footprint.EHCI / "tinyehci"
+            aligned = (
+                "} __attribute__((aligned(8))); /* EHCI-private state precedes the kept stack. */"
+            )
+            self.assertEqual((patched_dir / "ehci.h").read_text().replace(aligned, "};"), header)
+            subprocess.run(
+                [
+                    "cc",
+                    "-std=gnu11",
+                    "-m32",
+                    "-ffreestanding",
+                    "-fsyntax-only",
+                    "-iquote",
+                    patched_dir,
+                    "-iquote",
+                    replacement / "source/cios-lib",
+                    source,
+                ],
+                check=True,
+                timeout=10,
+            )
+
+    def test_public_controller_transfer_and_sd_retries(self):
+        with self.public_trees() as (original, replacement, work):
+            emit_controller(original, replacement, work)
+            controller = replacement / footprint.EHCI / "tinyehci"
+            # Whole post-overlay functions from the same source identities the
+            # emitter verified, including the URB entry and the qTD allocator.
+            with (work / "controller_transfers.inc").open("xb") as out:
+                for name, spans in (
+                    ("ehci-mem.c", ((23, 41),)),
+                    ("ehci.c", ((32, 37), (294, 666))),
+                ):
+                    lines = (controller / name).read_bytes().splitlines(keepends=True)
+                    for first, last in spans:
+                        out.writelines(lines[first - 1 : last])
+            binary_path = work / "controller_paths"
+            subprocess.run(
+                [
+                    "cc",
+                    "-std=gnu11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-iquote",
+                    work,
+                    "-iquote",
+                    controller,
+                    "-iquote",
+                    replacement / "source/cios-lib",
+                    ex.ROOT / "tests/native_ehci/controller_paths.c",
+                    "-o",
+                    binary_path,
+                ],
+                check=True,
+                timeout=15,
+            )
+            subprocess.run([binary_path], check=True, timeout=5)
+
+    def test_private_dispatchers_compile_with_pinned_headers(self):
+        # TinyEHCI defines __GNUG__ in C. A later stddef.h can redefine NULL
+        # to the G++-only __null, which a validator excerpt would miss.
+        with self.public_trees() as (_, replacement, _work):
+            ehci = replacement / footprint.EHCI
+            subprocess.run(
+                [
+                    "cc",
+                    "-std=gnu89",
+                    "-fsyntax-only",
+                    "-DND_EHCI_SD_ONLY",
+                    "-iquote",
+                    ehci,
+                    "-iquote",
+                    ehci / "tinyehci",
+                    "-iquote",
+                    replacement / "source/cios-lib",
+                    ehci / "loop.c",
+                    ehci / "sdhc_local.c",
+                ],
+                check=True,
+                timeout=15,
+            )
+
     def test_public_usb_and_sd_dma_addresses(self):
         with self.public_trees() as (original, replacement, work):
             ehci = replacement / footprint.EHCI
@@ -128,7 +240,7 @@ class EHCIInputTests(unittest.TestCase):
             (work / "dma_map.inc").write_bytes(lines(footprint.EHCI / "tinyehci/ehci.c", 533, 538))
             # Post-overlay qh_urb_transaction chooses the first data-buffer address.
             controller = (ehci / "tinyehci/ehci.c").read_bytes().splitlines(keepends=True)
-            (work / "dma_buffer.inc").write_bytes(controller[435 - 1])
+            (work / "dma_buffer.inc").write_bytes(controller[438 - 1])
             binary_path = work / "dma"
             subprocess.run(
                 [
@@ -164,7 +276,7 @@ class EHCIInputTests(unittest.TestCase):
         def obj(name, marker):
             return binary([(".text", bytes([marker, 0]), 6, 2, 0)], [(name, 1, 2, 0x12, 1)])
 
-        def sample(*, stamp=0, sd=0, reverse_index=False, main=0):
+        def sample(*, replacement=False, stamp=0, sd=0, reverse_index=False, main=0):
             loose = {
                 n: footprint.Elf(obj("sym" + str(i), sd if n == "sdhc_server.o" else 0))
                 for i, n in enumerate(names)
@@ -173,14 +285,15 @@ class EHCIInputTests(unittest.TestCase):
             index = [("sym" + str(i), i) for i in range(len(names))]
             if reverse_index:
                 index.reverse()
-            lib = footprint.Archive(archive(members, index, stamp))
+            lib = archive(members, index, stamp)
             objects = {
                 "main.o": footprint.Elf(obj("main", main)),
                 "start.o": footprint.Elf(obj("start", 0)),
             }
-            if stamp:
+            if replacement:
                 objects["sdhc_local.o"] = footprint.Elf(obj("sd_private", 5))
-            return footprint.matched_inputs({footprint.repro.LIB: lib}, loose, objects)
+                objects["sdio_local.o"] = footprint.Elf(obj("sdio_private", 6))
+            return footprint.matched_inputs(lib, loose, objects)
 
         clean, evidence = sample()
         self.assertEqual(
@@ -199,16 +312,17 @@ class EHCIInputTests(unittest.TestCase):
                 for pages in roles.values()
             )
         )
-        for change, field in (
-            ({}, None),
-            ({"sd": 1}, "ordinary_archive_member_order_and_bytes"),
-            ({"reverse_index": True}, "ordinary_archive_symbol_index"),
-            ({"main": 2}, "common_ehci_object_bytes"),
+        for change, failures in (
+            ({}, set()),
+            ({"stamp": 123}, {"ordinary_archive_bytes"}),
+            ({"sd": 1}, {"ordinary_archive_bytes", "ordinary_archive_member_order_and_bytes"}),
+            ({"reverse_index": True}, {"ordinary_archive_bytes", "ordinary_archive_symbol_index"}),
+            ({"main": 2}, {"common_ehci_object_bytes"}),
         ):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
-                candidate, details = sample(stamp=123, **change)
-                self.assertIn("ehci_private_sd", details)
-                if field:
+                candidate, details = sample(replacement=True, **change)
+                self.assertEqual(set(details["ehci_private_sd"]), {"sdhc_local.o", "sdio_local.o"})
+                if failures:
                     with self.assertRaisesRegex(
                         ValueError, "ordinary archive or common objects differ"
                     ):
@@ -217,6 +331,6 @@ class EHCIInputTests(unittest.TestCase):
                     footprint.compare_matched_inputs(clean, candidate, Path(folder))
                 report = json.loads((Path(folder) / "matched-inputs.json").read_bytes())
                 self.assertEqual(
-                    [name for name, passed in report.items() if not passed],
-                    [field] if field else [],
+                    {name for name, passed in report.items() if not passed},
+                    failures,
                 )

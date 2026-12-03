@@ -163,20 +163,26 @@ bool sdio_Shutdown(void) { return true; }
 
 bool sdio_IsInserted(void) { return true; }
 
-bool sdio_ReadSectors(sec_t sector, sec_t count, void *buffer)
-{
-    if (!observe_payload(buffer) || sector || count != 1 || !buffer)
-        return false;
-    memcpy(buffer, sd_sector, sizeof(sd_sector));
-    return true;
-}
+static s32 __sd0_sdhc = 1;
+static s32 __sd0_select(void) { return 0; }
+static s32 __sd0_deselect(void) { return 0; }
+static s32 __sdio_sendcommand(u32 cmd, u32 type, u32 response, u32 address, u32 count, u32 size,
+                              void *buffer, void *reply, u32 reply_len);
+#include "sd_retries.inc"
 
-bool sdio_WriteSectors(sec_t sector, sec_t count, const void *buffer)
+static s32 __sdio_sendcommand(u32 cmd, u32 type, u32 response, u32 address, u32 count, u32 size,
+                              void *buffer, void *reply, u32 reply_len)
 {
-    if (!observe_payload(buffer) || sector || count != 1 || !buffer)
-        return false;
-    memcpy(sd_sector, buffer, sizeof(sd_sector));
-    return true;
+    if (!observe_payload(buffer) || !buffer || address || count != 1 || size != sizeof(sd_sector) ||
+        type != SDIOCMD_TYPE_AC || response != SDIO_RESPONSE_R1 || reply || reply_len)
+        return -1;
+    if (cmd == SDIO_CMD_READMULTIBLOCK)
+        memcpy(buffer, sd_sector, sizeof(sd_sector));
+    else if (cmd == SDIO_CMD_WRITEMULTIBLOCK)
+        memcpy(sd_sector, buffer, sizeof(sd_sector));
+    else
+        return -1;
+    return 0;
 }
 
 static int dma_range(uintptr_t *next, const void *address, unsigned length)

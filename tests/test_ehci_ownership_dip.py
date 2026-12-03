@@ -20,6 +20,7 @@ class EHCIOwnershipTests(unittest.TestCase):
                 "cc",
                 "-std=gnu11",
                 "-O2",
+                "-DND_EHCI_FIXTURE",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
@@ -39,6 +40,9 @@ class EHCIOwnershipTests(unittest.TestCase):
 
     def test_ambiguous_replies_aliases_and_cache_handoff(self):
         subprocess.run([self.binary, "ownership"], check=True, timeout=5)
+
+    def test_packed_snapshot_shared_input_and_disjoint_output_loans(self):
+        subprocess.run([self.binary, "vectors"], check=True, timeout=5)
 
     def test_deadline_quantization_and_delayed_arms(self):
         subprocess.run([self.binary, "timers"], check=True, timeout=5)

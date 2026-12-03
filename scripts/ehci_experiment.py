@@ -295,20 +295,31 @@ def source(root, inputs, plan, *, replacement):
 
 
 def apply_overlay(root, blobs):
-    # The normal archive always compiles the original SD source. Only the
-    # EHCI object gets the private copy, even with compiler line information.
-    private = "source/ehci-module/sdhc_local.c"
-    check(not (root / private).exists(), "SD source collision")
-    shutil.copyfile(root / "source/cios-lib/sdhc_server.c", root / private)
+    # Both ordinary library members come from the untouched cios-lib tree.
+    private = {
+        "source/ehci-module/sdhc_local.c": "source/cios-lib/sdhc_server.c",
+        "source/ehci-module/sdio_local.c": "source/cios-lib/sdio.c",
+    }
+    for dest, original in private.items():
+        check(original in blobs and not (root / dest).exists(), "private SD source input")
+        shutil.copyfile(root / original, root / dest)
     patch = MODULE / "integration.patch"
     # Normalize only paths named in the reviewed diff. Preserve original script and DIPP bytes.
     old = re.findall(r"^--- a/([^\n\t]+)", patch.read_text(), re.M)
     new = re.findall(r"^\+\+\+ b/([^\n\t]+)", patch.read_text(), re.M)
-    check(old and old == new and len(old) == len(set(old)), "in-place patch inventory")
+    check(
+        old == new and private.keys() <= set(old) and len(old) == len(set(old)),
+        "in-place patch inventory",
+    )
     for name in old:
         check(
-            (name in blobs or name == private)
-            and name != "source/ehci-module/link.ld"
+            (name in blobs or name in private)
+            and name
+            not in (
+                "source/ehci-module/link.ld",
+                "source/ehci-module/start.s",
+                "source/ehci-module/main.c",
+            )
             and name.startswith("source/ehci-module/"),
             "patch scope",
         )
