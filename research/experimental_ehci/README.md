@@ -216,7 +216,9 @@ and supervisor using synthetic inputs. The table identifies the observations
 required from separately approved experiments. The [first A attempt](first-attempt.md)
 failed on trial 23 after 22 passes. The [second A attempt](second-attempt.md)
 passed 57 of 58 trials. Its late controller-span acknowledgement failed the
-strict deadline. B remains unexecuted and is the next engineering priority.
+strict deadline. The [first Experiment B attempt](first-b-attempt.md) stopped
+during stock reconciliation. Read-only replay verified the retained stock
+link. Replacement measurements remain open.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -229,7 +231,7 @@ strict deadline. B remains unexecuted and is the next engineering priority.
 | Controller payload addresses | The ordinary pinned-source check follows bulk IN and OUT through DMA mapping to the qTD and compares its first buffer word with the physical address. In A, retained control, bulk and SD calls must see the supported payload address, and a disjoint bit-31 alias must be refused before controller entry. |
 | Synchronous controller latency | The host checks that bulk entered before the deadline and returned 100 model microseconds after it. It checks the negative READ result, intact destination, IOS acknowledgement syscall result and acknowledgement time independently of bulk return. A reply after the deadline prevents an A pass. |
 | Launch admission | Check saved disc and FFS lookup status separately from byte count. Present-empty, short, unreadable and uncertain files must abort before the first DI open. A complete 72-byte disabled FFS record admits launch. Exercise a locked stock restore, a single device-1 setter, outer DI result 1, WBFS-only mode, identification and geometry, partition discovery/open, apploader and each section, the final entry and a gameplay read. |
-| Complete measured link | B validates each ordinary archive against its loose objects, then compares ordered member names, complete contents and resolved symbol indices across the pair. It compares the common EHCI objects `main.o` and `start.o` byte-for-byte, records the private SD object separately, and writes `matched-inputs.json` before classifying overflow or comparing LOAD pages. Recipes, r32 helper identities, disassembly and relocations support independent tracing. |
+| Complete measured link | B validates each ordinary archive against its loose objects, then compares ordered member names, complete contents and resolved symbol indices across the pair. It compares the common EHCI objects `main.o` and `start.o` byte-for-byte, records the private SD object separately, and writes `matched-inputs.json` before classifying a replacement overflow or comparing LOAD pages. A corroborated stock overflow stops collection before the replacement build. Recipes, r32 helper identities, disassembly and relocations support independent tracing. |
 | Placement and resources | B checks the independent stock DIPP release member and both module inputs before and after the pair. It reconciles the original map/ELF with the converted payload and NOTE, revisits section contributions, fills, veneers, COMMON, entry and kept stack, and compares physical and virtual page sets independently by role. The zero-origin table is accounted for separately. |
 
 PowerPC guest C, mocked IOS services, source-derived bounds and ARM link

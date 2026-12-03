@@ -34,9 +34,13 @@ gate remains closed. [Replacement investigation](stock-dipp-ehci-replacement.md)
 the named read-only export through the EHCI provider, including across 4 GiB.
 In the second attempt nbdkit correctly refused the missing export and kept
 serving. All 40 non-scheduling trials and 17 of 18 scheduling trials passed.
-A failed its strict deadline under synchronous controller load. The next
-engineering priority is Experiment B, the unexecuted matched EHCI footprint
-measurement. [Second attempt and evidence identities](experimental_ehci/second-attempt.md)
+A failed its strict deadline under synchronous controller load.
+[Second A attempt and evidence identities](experimental_ehci/second-attempt.md)
+
+**Experimentally verified on PC (3 December 2026, R0-03).** The first
+Experiment B attempt stopped after the stock EHCI link. Read-only replay
+reconciled stock placement. Replacement footprint and the matched verdict
+remain open. [First B attempt and stock page margins](experimental_ehci/first-b-attempt.md)
 
 | ID | Question | Required evidence |
 | --- | --- | --- |
