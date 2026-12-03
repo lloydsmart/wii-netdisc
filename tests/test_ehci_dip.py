@@ -271,7 +271,7 @@ class EHCITests(unittest.TestCase):
         if side == "A":
             p.update(
                 protocol=ex.NBD,
-                nbdkit_revision=ex.NBDKIT,
+                nbdkit_revision="fb1624d38bdc5e9e2376ac00e39b2d6a6bc62b56",
                 guest="ELF32-MSB-PowerPC",
                 export="trial.iso",
                 iso_bytes=native.SIZE,
@@ -312,6 +312,33 @@ class EHCITests(unittest.TestCase):
         path.write_text(json.dumps(plan))
         with self.assertRaises(ValueError):
             ex.load_plan(path, ex.stock.digest(path))
+
+    def test_a_rejects_first_attempt_server_in_plan_and_provenance(self):
+        plan = self.plan("A")
+        retired = "45b72f5bd8fc1b475fa130d06c86cd877bf595d5"
+        path = self.work / "plan.json"
+        path.write_text(json.dumps(dict(plan, nbdkit_revision=retired)))
+        with self.assertRaisesRegex(ValueError, "protocol/server revision"):
+            ex.load_plan(path, ex.stock.digest(path))
+
+        log = self.work / "nbdkit-build.log"
+        log.write_text("synthetic build log\n")
+        provenance = self.work / "nbdkit-provenance.json"
+        identity = {
+            "revision": plan["nbdkit_revision"],
+            "pristine": True,
+            "server_sha256": plan["tools"]["nbdkit"][1],
+            "file_plugin_sha256": plan["tools"]["plugin"][1],
+            "build_log_sha256": ex.stock.digest(log),
+        }
+        provenance.write_text(json.dumps(identity))
+        plan["server_provenance"] = ex.stock.digest(provenance)
+        ex.server_identity(self.work, plan)
+
+        provenance.write_text(json.dumps(dict(identity, revision=retired)))
+        plan["server_provenance"] = ex.stock.digest(provenance)
+        with self.assertRaisesRegex(ValueError, "server/file plugin identities"):
+            ex.server_identity(self.work, plan)
 
     def test_page_sets_checked_in_each_address_space(self):
         def image(physical, virtual):

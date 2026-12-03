@@ -16,7 +16,7 @@ from .local_attribution_scratch import private_directory
 ROOT = stock.ROOT
 MODULE = ROOT / "research/experimental_ehci"
 NBD = "9c69969ca31187b65add9d769f98d3af94f34cd0"
-NBDKIT = "45b72f5bd8fc1b475fa130d06c86cd877bf595d5"
+NBDKIT = "fb1624d38bdc5e9e2376ac00e39b2d6a6bc62b56"
 AREAS = ["source/cios-lib", "source/dip-plugin", "source/ehci-module", "stripios_src"]
 WII_RELEASE = "https://github.com/wiidev/d2x-cios/releases/download/d2x-v11-beta3/d2x-v11-beta3.zip"
 INPUTS = {

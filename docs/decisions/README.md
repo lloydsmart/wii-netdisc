@@ -23,6 +23,7 @@ Acceptance records an explicit owner decision, not an agent's confidence.
 | [0012](0012-private-attribution-diagnostics.md) | Accepted | One separately approved private local attribution build and repeated read-only inspection of its retained evidence |
 | [0013](0013-dip-rebalance-sizing.md) | Accepted | One local matched sizing experiment with a one-page DIP rebalance on the complete selector |
 | [0014](0014-stock-dipp-ehci-network-backend.md) | Accepted | Test stock DIPP with a read-only NBD provider on USB WFS and size the complete replacement against stock EHCI pages |
+| [0015](0015-experiment-a-nbdkit-pin.md) | Accepted | Use upstream nbdkit 1.48.1 for the next stock-DIPP interoperability experiment |
 
 Technical architecture is still proposed. Create a new ADR when the feasibility
 research can support a concrete decision.

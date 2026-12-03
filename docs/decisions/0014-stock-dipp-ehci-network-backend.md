@@ -140,6 +140,10 @@ ambiguous, stop the session without sending another reply or recycling the loan.
 
 ## Experiment A — native behaviour and NBD interoperability
 
+[Accepted ADR 0015](0015-experiment-a-nbdkit-pin.md) supersedes the server
+revision below for future A runs. The [first attempt](../../research/experimental_ehci/first-attempt.md)
+used this record's original revision.
+
 Compile the pinned DIPP `wbfs.c` (`WBFS_Open`, `WBFS_Read` and `WBFS_Close`)
 and route its actual vectors to the replacement dispatcher, worker and
 completion logic. Share the production NBD implementation with the ARM link.

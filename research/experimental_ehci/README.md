@@ -213,7 +213,8 @@ sources and both linker scripts retain their upstream bytes.
 exercise the shared C codec, arena allocator, worker notification, caller
 cache handoff, controller DMA address handling, plan and evidence validators,
 and supervisor using synthetic inputs. The table identifies the observations
-required from separately approved experiments. A and B await execution.
+required from separately approved experiments. The [first A attempt](first-attempt.md)
+failed on trial 23 after 22 passes. B awaits execution.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -238,8 +239,8 @@ separate decisions.
 ### Experiment A trial inventory
 
 The runner declares 58 trials. The codec trial contains multiple scripted
-transcripts. Each remaining name starts a separate guest. Counts here describe
-implemented cases awaiting execution.
+transcripts. Each remaining name starts a separate guest. The first attempt
+left 35 cases unexecuted.
 
 | Cases | Trial names |
 | --- | --- |
@@ -345,7 +346,8 @@ Review the independent ISO generation and byte oracle, and populate the
 whole-file digest during preparation. Each formal run creates its own sparse
 export. The host and guest network namespace contains only loopback.
 [Native runner](../../scripts/ehci_native.py) ·
-[Pinned file plugin](https://github.com/libguestfs/nbdkit/blob/45b72f5bd8fc1b475fa130d06c86cd877bf595d5/plugins/file/file.c)
+[Accepted server pin and preparation requirements](../../docs/decisions/0015-experiment-a-nbdkit-pin.md) ·
+[1.48.1 file plugin](https://gitlab.com/nbdkit/nbdkit/-/blob/fb1624d38bdc5e9e2376ac00e39b2d6a6bc62b56/plugins/file/file.c)
 
 For B, include `selected.tar`, the verified Buster `r32.tar.gz`, the
 original Wii `d2x-v11-beta3.zip`, `reference.app`, `stock.app` and

@@ -8,8 +8,11 @@ Wii NetDisc is a research-stage project exploring read-only streaming of Wii dis
 images over a wired network, with a runtime that could serve multiple frontends.
 
 The experimental EHCI provider keeps stock DIPP and serves disc reads over NBD.
-Its interoperability and footprint experiments await separate review and execution.
+The first PC run served the named export and completed three modelled launches.
+Experiment A failed when the server terminated during the absent-export trial.
 Wii hardware compatibility remains unverified.
+[First Experiment A results](research/experimental_ehci/first-attempt.md)
+
 The [PC-only TCP experiment](research/tcp_peer/README.md) exercises the test
 peer and a simulated client using synthetic data on loopback.
 
