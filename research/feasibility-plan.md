@@ -32,8 +32,11 @@ gate remains closed. [Replacement investigation](stock-dipp-ehci-replacement.md)
 
 **Experimentally verified on PC (3 December 2026, R0-04).** Stock DIPP read
 the named read-only export through the EHCI provider, including across 4 GiB.
-The first A attempt failed on absent-export. All 18 scheduling cases remain
-unmeasured. [First attempt and evidence identities](experimental_ehci/first-attempt.md)
+In the second attempt nbdkit correctly refused the missing export and kept
+serving. All 40 non-scheduling trials and 17 of 18 scheduling trials passed.
+A failed its strict deadline under synchronous controller load. The next
+engineering priority is Experiment B, the unexecuted matched EHCI footprint
+measurement. [Second attempt and evidence identities](experimental_ehci/second-attempt.md)
 
 | ID | Question | Required evidence |
 | --- | --- | --- |
