@@ -1,0 +1,480 @@
+--- a/source/ehci-module/sdhc_local.c
++++ b/source/ehci-module/sdhc_local.c
+@@ -21,0 +22 @@
++/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
+@@ -26,0 +28,5 @@
++#ifdef ND_EHCI_SD_ONLY
++#include "nd_vectors.h"
++#define InvalidateVector nd_invalidate_vectors
++#define FlushVector nd_flush_vectors
++#else
+@@ -27,0 +34 @@
++#endif
+@@ -43,0 +51 @@
++#ifndef ND_EHCI_SD_ONLY
+@@ -102,0 +111,2 @@
++#endif
++
+@@ -118,0 +129,35 @@
++#ifdef ND_EHCI_SD_ONLY
++int nd_valid_sd(ipcmessage *message)
++{
++	u32 cmd = message->ioctlv.command;
++	u32 inlen = message->ioctlv.num_in, iolen = message->ioctlv.num_io;
++	ioctlv *vector = message->ioctlv.vector;
++
++	/* Neither an unsupported command nor SD WFS may touch caller vectors. */
++	switch (cmd) {
++	case SDHC_IOCTL_INIT:
++	case SDHC_IOCTL_ISINSERTED:
++		if (inlen || iolen)
++			return 0;
++		break;
++	case SDHC_IOCTL_READ:
++	case SDHC_IOCTL_WRITE: {
++		u32 count, sector;
++		if (!((inlen == 2 && iolen == 1) ||
++		      (cmd == SDHC_IOCTL_WRITE && inlen == 3 && !iolen)) ||
++		    !nd_list(message, 3) || !nd_arg(vector[0], 4) || !nd_arg(vector[1], 4))
++			return 0;
++		sector = *(u32 *)vector[0].data;
++		count = *(u32 *)vector[1].data;
++		if ((count && count - 1 > UINT32_MAX - sector) || count > INT32_MAX / SECTOR_SIZE ||
++		    !nd_dma_payload(vector[2], count * SECTOR_SIZE, ND_SD_DMA))
++			return 0;
++		break;
++	}
++	default:
++		return 0;
++	}
++	return 1;
++}
++#endif
++
+@@ -167,0 +213 @@
++#ifndef ND_EHCI_SD_ONLY
+@@ -191,0 +238 @@
++#endif
+--- a/source/ehci-module/Makefile
++++ b/source/ehci-module/Makefile
+@@ -0,0 +1 @@
++# Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions.
+@@ -39 +40,5 @@
+-		wbfs.o
++		sdhc_local.o			\
++		nd_arena.o			\
++		nd_ios.o			\
++		nd_net.o			\
++		nbd.o
+@@ -45,0 +51,6 @@
++
++# Compile the SD-only server in this module. Other users keep the archive version.
++sdhc_local.o: sdhc_local.c
++	$(CC) $(CFLAGS) -DND_EHCI_SD_ONLY -c -o $@ $<
++
++nd_arena.o nd_ios.o nd_net.o nbd.o: CFLAGS += -std=gnu99
+--- a/source/ehci-module/loop.c
++++ b/source/ehci-module/loop.c
+@@ -23,0 +24 @@
++/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
+@@ -31,0 +33,4 @@
++#include "nd_ios.h"
++#include "nd_vectors.h"
++#define InvalidateVector nd_invalidate_vectors
++#define FlushVector nd_flush_vectors
+@@ -37 +41,0 @@
+-#include "usbstorage.h"
+@@ -39 +42,0 @@
+-#include "wbfs.h"
+@@ -50,2 +53 @@
+-static u32 ums_mode   = 0;
+-static u32 watchdog   = 1;
++static u32 next_child = 1;
+@@ -56 +58 @@
+-	s32 v = 0;
++	u32 v = 0;
+@@ -70,0 +73,2 @@
++		if (v > 0xffff)
++			return 0;
+@@ -81 +85,42 @@
+-s32 __EHCI_Ioctlv(s32 fd, u32 cmd, ioctlv *vector, u32 inlen, u32 iolen, s32 *ack)
++/* Both the libogc USBv0 calls and an all-input transmit transfer fit
++ * these shapes. Receiving always needs an output vector. */
++static int valid_usb(ipcmessage *message)
++{
++	ioctlv *v = message->ioctlv.vector;
++	u32 ins = message->ioctlv.num_in, outs = message->ioctlv.num_io;
++	switch (message->ioctlv.command) {
++	case USB_IOCTL_DEVREMOVALHOOK:
++	case USB_IOCTL_DEVINSERTHOOK:
++		return 1;
++	case USB_IOCTL_CTRLMSG:
++		if (!((ins == 6 && outs == 1) || (ins == 7 && !outs)) || !nd_list(message, 7) ||
++		    !nd_arg(v[0], 1) || !nd_arg(v[1], 1) || !nd_arg(v[2], 2) ||
++		    !nd_arg(v[3], 2) || !nd_arg(v[4], 2) || !nd_arg(v[5], 1))
++			return 0;
++		return (outs || !(*(u8 *)v[0].data & USB_ENDPOINT_IN)) &&
++		       nd_dma_payload(v[6], swab16(*(u16 *)v[4].data), ND_USB_CONTROL_DMA);
++	case USB_IOCTL_BLKMSG:
++		if (!((ins == 2 && outs == 1) || (ins == 3 && !outs)) || !nd_list(message, 3) ||
++		    !nd_arg(v[0], 1) || !nd_arg(v[1], 2))
++			return 0;
++		/* Endpoint zero is control-only. Bits 4 through 6 are reserved. */
++		if (!(*(u8 *)v[0].data & 0x0f) || (*(u8 *)v[0].data & 0x70))
++			return 0;
++		return (outs || !(*(u8 *)v[0].data & USB_ENDPOINT_IN)) &&
++		       nd_dma_payload(v[2], *(u16 *)v[1].data, ND_USB_BULK_DMA);
++	case USB_IOCTL_GETDEVLIST: {
++		u32 count;
++		if (ins != 2 || outs != 2 || !nd_list(message, 4) || !nd_arg(v[0], 1) ||
++		    !nd_arg(v[1], 1) || !nd_payload(v[2], 1, 1))
++			return 0;
++		count = *(u8 *)v[0].data;
++		if (count > EHCI_MAX_ROOT_PORTS)
++			count = EHCI_MAX_ROOT_PORTS;
++		return nd_payload(v[3], count * 8, 2);
++	}
++	default:
++		return 0;
++	}
++}
++
++s32 __EHCI_Ioctlv(s32 fd, u32 cmd, ioctlv *vector, u32 inlen, u32 iolen, int *ack)
+@@ -86,0 +132,7 @@
++
++	/* The legacy hook never examines vectors and defers its reply. */
++	if (cmd == USB_IOCTL_DEVREMOVALHOOK || cmd == USB_IOCTL_DEVINSERTHOOK) {
++		nd_ios_ignore_hook();
++		*ack = 0;
++		return 0;
++	}
+@@ -139,105 +190,0 @@
+-	case USB_IOCTL_DEVREMOVALHOOK:
+-	case USB_IOCTL_DEVINSERTHOOK: {
+-		/* Do not reply */
+-		*ack = 0;
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_INIT: {
+-		/* Initialize USB storage */
+-		ret = USBStorage_Init();
+-
+-		/* Set UMS mode */
+-		ums_mode = fd;
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_UMOUNT: {
+-		/* Umount USB storage */
+-		USBStorage_Umount();
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_GET_CAPACITY: {
+-		void *buffer = vector[0].data;
+-
+-		/* Get capacity */
+-		ret = USBStorage_Get_Capacity(buffer);
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_READ_SECTORS: {
+-		void *buffer = vector[2].data;
+-
+-		u32   lba    = *(u32 *)vector[0].data;
+-		u32   count  = *(u32 *)vector[1].data;
+-
+-		/* Read sectors */
+-		ret = !USBStorage_Read_Sectors(lba, count, buffer);
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_WRITE_SECTORS: {
+-		void *buffer = vector[2].data;
+-
+-		u32   lba    = *(u32 *)vector[0].data;
+-		u32   count  = *(u32 *)vector[1].data;
+-
+-		/* Write sectors */
+-		ret = !USBStorage_Write_Sectors(lba, count, buffer);
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_READ_STRESS: {
+-		void *buffer = vector[2].data;
+-
+-		u32   lba    = *(u32 *)vector[0].data;
+-		u32   count  = *(u32 *)vector[1].data;
+-
+-		/* Read stress */
+-		ret = !USBStorage_Read_Stress(lba, count, buffer);
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_SET_VERBOSE: {
+-		/* Do nothing */
+-		break;
+-	}
+-
+-	case USB_IOCTL_UMS_WATCHDOG: {
+-		u32 value = *(u32 *)vector[0].data;
+-
+-		/* Set watchdog */
+-		watchdog = value;
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_WBFS_OPEN_DISC: {
+-		u8 *discid = (u8 *)vector[0].data;
+-
+-		/* Open WBFS disc */
+-		ret = WBFS_OpenDisc(discid);
+-
+-		break;
+-	}
+-
+-	case USB_IOCTL_WBFS_READ_DISC: {
+-		void *buffer = vector[2].data;
+-
+-		u32   offset = *(u32 *)vector[0].data;
+-		u32   len    = *(u32 *)vector[1].data;
+-
+-		/* Read WBFS disc */
+-		ret = WBFS_Read(buffer, len, offset);
+-
+-		break;
+-	}
+-
+@@ -283,29 +229,0 @@
+-void __EHCI_Watchdog(void)
+-{
+-	void *buffer = NULL;
+-	u32   nbSectors, sectorSz;
+-
+-	/* UMS mode */
+-	if (ums_mode) {
+-		/* Get device info */
+-		nbSectors = USBStorage_Get_Capacity(&sectorSz);
+-
+-		/* Device available */
+-		if (nbSectors) {
+-			/* Allocate buffer */
+-			buffer = Mem_Alloc(sectorSz);
+-			if (!buffer)
+-				return;
+-
+-			/* Read random sector */
+-			USBStorage_Read_Sectors(rand() % nbSectors, 1, buffer);
+-
+-			/* Free buffer */
+-			Mem_Free(buffer);
+-
+-			/* Restart watchdog timer */
+-			os_restart_timer(timerId, WATCHDOG_TIMER, 0);
+-		}
+-	}
+-}
+-
+@@ -326 +244,3 @@
+-	os_device_register(DEVICE, ret);
++	ret = os_device_register(DEVICE, *queuehandle);
++	if (ret < 0)
++		return ret;
+@@ -329 +249,3 @@
+-	SDHC_RegisterDevice(*queuehandle);
++	ret = SDHC_RegisterDevice(*queuehandle);
++	if (ret < 0)
++		return ret;
+@@ -332 +254 @@
+-	ret = os_create_timer(WATCHDOG_TIMER, WATCHDOG_TIMER, ret, 0);
++	ret = os_create_timer(WATCHDOG_TIMER, WATCHDOG_TIMER, *queuehandle, 0);
+@@ -338,0 +261,3 @@
++	/* Provider initialization latches terminal refusal on failure. The
++	 * registered generic USB and SD services still enter dispatch. */
++	(void)nd_ios_init(*queuehandle);
+@@ -345 +270 @@
+-	s32 ret;
++	int ret;
+@@ -355 +280 @@
+-		s32 ack = 1;
++		int ack = 1;
+@@ -358,10 +283,10 @@
+-		os_message_queue_receive(queuehandle, (void *)&message, 0);
+-
+-		/* Stop watchdog timer */
+-		os_stop_timer(timerId);
+-
+-		/* Watchdog timer */
+-		if (!message) {
+-			/* Run watchdog */
+-			__EHCI_Watchdog();
+-
++		ret = os_message_queue_receive(queuehandle, (void *)&message, 0);
++		if (ret < 0)
++			return ret;
++
++		/* A full queue still causes a deadline check on every dequeue.
++		 * The provider's separate periodic wake covers the idle case. */
++		if (!message || nd_ios_message(message)) {
++			/* A null message is the stock periodic disk watchdog.
++			 * Its physical-disk keepalive has no network analogue. */
++			nd_ios_tick();
+@@ -369,0 +295,7 @@
++		/* A dequeued close revokes its binding before polling results. */
++		if (message->command == IOS_CLOSE && nd_ios_close(message->fd)) {
++			nd_ios_tick();
++			nd_ios_ack(message, 0);
++			continue;
++		}
++		nd_ios_tick();
+@@ -375 +307,4 @@
+-			s32   resultfd = message->open.resultfd;
++			if (!nd_ios_open_path(message)) {
++				ret = IPC_EINVAL;
++				break;
++			}
+@@ -399 +334 @@
+-				ret = resultfd;
++				ret = nd_ios_open();
+@@ -405,3 +340,12 @@
+-			if (!strncmp(devpath, DEVICE "/", sizeof(DEVICE)) && !ums_mode) {
+-				/* Open USB device */
+-				ret = __EHCI_OpenDevice(devpath + sizeof(DEVICE), resultfd);
++			if (!strncmp(devpath, DEVICE "/", sizeof(DEVICE))) {
++				/* IOS stores our returned identifier on the acquisition.
++				 * Allocate child identifiers below the root-cookie range. */
++				if (next_child == SDHC_FD)
++					++next_child;
++				if (next_child >= 0x40000000) {
++					ret = IPC_EINVAL;
++					break;
++				}
++				ret = __EHCI_OpenDevice(devpath + sizeof(DEVICE), next_child);
++				if (ret >= 0)
++					++next_child;
+@@ -425,5 +369,2 @@
+-			/* Close USB device */
+-			if(ums_mode != message->fd)
+-				ehci_close_device(ehci_fd_to_dev(message->fd));
+-			else
+-				ums_mode = 0;
++			/* Exact-root acquisition cookies never alias a USB child. */
++			ehci_close_device(ehci_fd_to_dev(message->fd));
+@@ -435,0 +377,5 @@
++
++		case IOS_IOCTL:
++			if (!nd_ios_dispatch(message, &ret, &ack))
++				ret = IPC_EINVAL;
++			break;
+@@ -443 +389,7 @@
+-			/* Parse IOCTLV command */
++			/* Refuse SD WFS inside the EHCI-specific SD server. */
++			if (message->fd != SDHC_FD && nd_ios_dispatch(message, &ret, &ack))
++				break;
++			if (!(message->fd == SDHC_FD ? nd_valid_sd(message) : valid_usb(message))) {
++				ret = IPC_EINVAL;
++				break;
++			}
+@@ -457,3 +408,0 @@
+-		/* Restart watchdog timer */
+-		os_restart_timer(timerId, WATCHDOG_TIMER, 0);
+-
+@@ -462 +411 @@
+-			os_message_queue_ack(message, ret);
++			nd_ios_ack(message, ret);
+--- a/source/ehci-module/tinyehci/ehci-mem.c
++++ b/source/ehci-module/tinyehci/ehci-mem.c
+@@ -17,0 +18 @@
++/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
+@@ -44,0 +46,5 @@
++
++	/* One init per IOS lifetime, including a partially failed attempt.
++	 * Never rewind the arena or overwrite a controller-owned schedule. */
++	if (ehci->periodic)
++		return -EINVAL;
+@@ -46,0 +53,2 @@
++	if (!ehci->periodic)
++		return -ENOMEM;
+@@ -56,2 +64,5 @@
+-        for(i=0;i<EHCI_MAX_QTD;i++)
+-                ehci->qtds[i] = ehci_maligned(sizeof(struct ehci_qtd),32,4096);
++	for (i = 0; i < EHCI_MAX_QTD; ++i) {
++		ehci->qtds[i] = ehci_maligned(sizeof(struct ehci_qtd), 32, 4096);
++		if (!ehci->qtds[i])
++			return -ENOMEM;
++	}
+@@ -59,0 +71,2 @@
++	if (!ehci->asyncqh)
++		return -ENOMEM;
+@@ -64,0 +78,2 @@
++	if (!ehci->async)
++		return -ENOMEM;
+--- a/source/ehci-module/tinyehci/ehci.c
++++ b/source/ehci-module/tinyehci/ehci.c
+@@ -26,0 +27 @@
++/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
+@@ -276 +277,3 @@
+-    ehci->ctrl_buffer =  USB_Alloc(sizeof(usbctrlrequest));
++	ehci->ctrl_buffer = USB_Alloc(sizeof(usbctrlrequest));
++	if (!ehci->ctrl_buffer)
++		return -ENOMEM;
+@@ -432 +435 @@
+-	buf = urb->transfer_dma;
++	buf = len ? urb->transfer_dma : 0;
+@@ -680 +683,2 @@
+-                ehci_dbg("alloc another buffer %p %p\n",buf,urb.transfer_buffer);
++                if (!urb.transfer_buffer)
++                        return -ENOMEM;
+@@ -1013 +1016,0 @@
+-#include "usbstorage.h"
+@@ -1101 +1103,0 @@
+-#include "usbstorage.c"
+--- a/source/ehci-module/usb_os.c
++++ b/source/ehci-module/usb_os.c
+@@ -22,0 +23 @@
++/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
+@@ -33,2 +34 @@
+-/* Heap */
+-static u32 heapspace[0x4000] ATTRIBUTE_ALIGN(32);
++#include "nd_arena.h"
+@@ -36,6 +36 @@
+-/* Variables */
+-static u8 *aligned_mem  = 0;
+-static u8 *aligned_base = 0;
+-
+-
+-void *ehci_maligned(int size, int alignement, int crossing)
++void *ehci_maligned(int size, int alignment, int crossing)
+@@ -43,22 +38 @@
+-	if (!aligned_mem) {
+-		 aligned_base = (u8 *)(((u32)heapspace + 4095) & ~4095);
+-		 aligned_mem  = aligned_base;
+-	}
+-
+-	u32 addr = (u32)aligned_mem;
+-
+-	alignement--;
+-
+-	/* Calculate aligned address */
+-	addr +=  alignement;
+-	addr &= ~alignement;
+-
+-	if (((addr + size - 1) & ~(crossing - 1)) != (addr & ~(crossing - 1)))
+-		addr = (addr + size - 1) & ~(crossing - 1);
+-
+-	aligned_mem = (void *)(addr + size);
+-
+-	/* Clear buffer */
+-	memset((void *)addr, 0, size);
+-
+-	return (void *)addr;
++	return nd_ehci_dma_alloc(size, alignment, crossing);

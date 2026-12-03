@@ -55,7 +55,10 @@ class LinkMap:
             self.output_extents[name].append((address, address + size))
         self.outputs = {name[1:]: (a, a + size) for name, a, size in headers if name in (".init", ".text")}
         require(len(self.outputs) == 2 and sum(n in (".init", ".text") for n, _, _ in headers) == 2)
-        require(self.outputs["init"][0] == ORIGIN and self.outputs["init"][1] <= self.outputs["text"][0])
+        require(
+            self.outputs["init"][0] == regions["exe"][0]
+            and self.outputs["init"][1] <= self.outputs["text"][0]
+        )
         self.inputs = []
         self.fills = []
         self.output_fills = defaultdict(list)

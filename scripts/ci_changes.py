@@ -147,6 +147,7 @@ def classify(name, shell=False):
         ext in CPP | {".s", ".asm", ".ld", ".lds", ".mk", ".patch", ".cmake"}
         or path.name in {"CMakeLists.txt", "GNUmakefile", "Makefile", "makefile"}
         or ("toolchain" in name.lower() and not documentation)
+        or path.match("tests/test_ehci*_dip.py")
         or name
         in {
             "research/selector-footprint-inventory.json",
@@ -161,6 +162,10 @@ def classify(name, shell=False):
             "scripts/experimental_adapter.py",
             "scripts/experimental_selector.py",
             "scripts/rebalance_pair.py",
+            "scripts/ehci_controller.py",
+            "scripts/ehci_experiment.py",
+            "scripts/ehci_footprint.py",
+            "scripts/ehci_native.py",
             "tests/test_native_dip.py",
             "tests/test_selector_dip.py",
             "tests/test_adapter_dip.py",

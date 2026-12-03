@@ -106,6 +106,14 @@ all three. Hygiene and classifier test failures still fail the required check.
 | CI manual dispatch | Full PC validation | All |
 | Weekly schedule, Wednesday 04:23 UTC | Independent full security scan of the default branch | All |
 
+The ADR 0014 EHCI drivers, controller excerpt selector and ordinary regression
+tests also select C formatting, C/C++ analysis and the DIP suite. This suite
+checks the shared codec, arena, IPC ownership, timing oracle and matched
+archive evidence. Set `EHCI_PUBLIC_SOURCE_TAR` to the verified public d2x
+tarball to run the byte-exact controller excerpt check offline. The separately
+approved PowerPC interoperability run and ARM pair have manual local entry
+points. [EHCI runbook](research/experimental_ehci/README.md)
+
 The DIP suite includes synthetic stock, direct, native, adapter, selector,
 attribution, local-attribution and rebalance tests. It subsumes both runbook
 suites when changes overlap. New top-level `tests/test_*.py` outside the named
