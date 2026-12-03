@@ -43,46 +43,53 @@ static void put64(uint8_t *p, uint64_t n)
     put32(p + 4, (uint32_t)n);
 }
 
-static int timely(const struct nbd_client *c, uint64_t deadline)
+/* r32 duplicated the clock callback and 64-bit comparison at each call site.
+ * Keep a single implementation across the codec and its IOS transport. */
+__attribute__((noinline)) int nbd_before(const struct nbd_client *c, uint64_t deadline)
 {
     return c->now(c->context) < deadline;
 }
 
+int32_t nbd_checked_count(const struct nbd_client *c, uint32_t offered, int32_t count,
+                          uint64_t deadline)
+{
+    return count > 0 && (uint32_t)count <= offered && nbd_before(c, deadline) ? count : -1;
+}
+
 static uint32_t smaller(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
-/* A NULL destination discards exactly this many wire bytes. Even after a
- * one-byte fragment, SO gets the aligned base again on the next call. */
-static int receive(struct nbd_client *c, uint8_t *to, uint32_t length, uint64_t deadline)
+/* A NULL source selects receive. A NULL destination then discards the bytes.
+ * Even after a one-byte fragment, SO receives into the same aligned base. */
+static int transfer(struct nbd_client *c, const uint8_t *from, uint8_t *to, uint32_t length,
+                    uint64_t deadline)
 {
     while (length) {
-        uint32_t want = smaller(length, NBD_RX);
-        if (!timely(c, deadline))
+        uint32_t want = smaller(length, from ? NBD_SEND_FRAGMENT : NBD_RX);
+        if (!nbd_before(c, deadline))
             return 0;
-        int32_t got = c->recv(c->context, c->rx, want, deadline);
-        if (got <= 0 || (uint32_t)got > want || !timely(c, deadline))
+        int32_t count = from ? c->send(c->context, from, want, deadline)
+                             : c->recv(c->context, c->rx, want, deadline);
+        if (nbd_checked_count(c, want, count, deadline) < 0)
             return 0;
+        if (from)
+            from += count;
         if (to) {
-            memcpy(to, c->rx, (uint32_t)got);
-            to += (uint32_t)got;
+            memcpy(to, c->rx, count);
+            to += count;
         }
-        length -= (uint32_t)got;
+        length -= count;
     }
     return 1;
 }
 
+static int receive(struct nbd_client *c, uint8_t *to, uint32_t length, uint64_t deadline)
+{
+    return transfer(c, NULL, to, length, deadline);
+}
+
 static int send_all(struct nbd_client *c, const uint8_t *from, uint32_t length, uint64_t deadline)
 {
-    while (length) {
-        uint32_t want = smaller(length, NBD_SEND_FRAGMENT);
-        if (!timely(c, deadline))
-            return 0;
-        int32_t sent = c->send(c->context, from, want, deadline);
-        if (sent <= 0 || (uint32_t)sent > want || !timely(c, deadline))
-            return 0;
-        length -= (uint32_t)sent;
-        from += (uint32_t)sent;
-    }
-    return 1;
+    return transfer(c, from, NULL, length, deadline);
 }
 
 static int disjoint(uintptr_t a, uint32_t a_len, uintptr_t b, uint32_t b_len)
@@ -206,7 +213,7 @@ int nbd_negotiate(struct nbd_client *c, const uint8_t *name, uint32_t name_len,
     c->maximum = DEFAULT_MAXIMUM;
     if (!c->recv || !c->send || !c->now || !valid_buffers(c) || !expected_size ||
         !nbd_valid_name(name, name_len) || !start_go(c, name, name_len, deadline) ||
-        !go_replies(c, expected_size, deadline) || !timely(c, deadline))
+        !go_replies(c, expected_size, deadline) || !nbd_before(c, deadline))
         return NBD_FAILED;
     c->size = expected_size;
     c->state = NBD_TRANSMISSION;
@@ -254,7 +261,7 @@ int nbd_read(struct nbd_client *c, uint64_t offset, uint32_t length, uint64_t de
         offset += copy;
         length -= copy;
     }
-    if (!length && timely(c, deadline))
+    if (!length && nbd_before(c, deadline))
         return NBD_OK;
     c->state = NBD_DEAD;
     return NBD_FAILED;

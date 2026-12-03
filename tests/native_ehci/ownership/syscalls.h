@@ -2,6 +2,10 @@
 #ifndef ND_OWNERSHIP_SYSCALLS_H
 #define ND_OWNERSHIP_SYSCALLS_H
 #include "ipc.h"
+s32 os_open(const char *, s32);
+s32 os_close(s32);
+s32 os_ioctl(s32, s32, void *, s32, void *, s32);
+s32 os_ioctlv(s32, s32, s32, s32, ioctlv *);
 s32 os_timer_now(s32);
 s32 os_message_queue_receive(s32, void *, s32);
 s32 os_message_queue_send(s32, u32, s32);

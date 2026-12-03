@@ -23,23 +23,21 @@ static uint32_t control[16] LINE, reply[8] LINE;
 static uint8_t transmit[NBD_SEND_FRAGMENT] LINE;
 static ioctlv vectors[3] LINE;
 
-static int before(struct nbd_client *c, uint64_t deadline) { return c->now(c->context) < deadline; }
-
 static int open_service(struct nbd_client *c, uint64_t end, unsigned index, int *fd)
 {
-    if (!before(c, end))
+    if (!nbd_before(c, end))
         return -1;
     os_sync_after_write(services[index], 32);
     *fd = os_open(services[index], 0);
-    return *fd >= 0 && before(c, end) ? 0 : -1;
+    return *fd >= 0 && nbd_before(c, end) ? 0 : -1;
 }
 
 static int close_service(struct nbd_client *c, uint64_t end, int *fd)
 {
-    if (!before(c, end) || os_close(*fd) != 0)
+    if (!nbd_before(c, end) || os_close(*fd) != 0)
         return -1;
     *fd = -1;
-    return before(c, end) ? 0 : -1;
+    return nbd_before(c, end) ? 0 : -1;
 }
 
 static void vector(unsigned i, void *data, unsigned length)
@@ -51,7 +49,7 @@ static void vector(unsigned i, void *data, unsigned length)
 static int32_t send_part(void *ctx, const uint8_t *source, uint32_t len, uint64_t end)
 {
     struct nbd_client *c = ctx;
-    if (!len || len > sizeof(transmit) || !before(c, end))
+    if (!len || len > sizeof(transmit) || !nbd_before(c, end))
         return -1;
     memcpy(transmit, source, len);
     memset(control, 0, sizeof(control));
@@ -62,13 +60,13 @@ static int32_t send_part(void *ctx, const uint8_t *source, uint32_t len, uint64_
     os_sync_after_write(control, 40);
     os_sync_after_write(vectors, 2 * sizeof(*vectors));
     int count = os_ioctlv(so, SO_SEND, 2, 0, vectors);
-    return count > 0 && (uint32_t)count <= len && before(c, end) ? count : -1;
+    return nbd_checked_count(c, len, count, end);
 }
 
 static int32_t recv_part(void *ctx, uint8_t *target, uint32_t len, uint64_t end)
 {
     struct nbd_client *c = ctx;
-    if (target != c->rx || !len || len > NBD_RX || !before(c, end))
+    if (target != c->rx || !len || len > NBD_RX || !nbd_before(c, end))
         return -1;
     control[0] = sock;
     control[1] = 0;
@@ -81,9 +79,9 @@ static int32_t recv_part(void *ctx, uint8_t *target, uint32_t len, uint64_t end)
      * dirty cursor or caller data. Only a validated returned extent is read. */
     os_sync_before_read(target, NBD_RX);
     int count = os_ioctlv(so, SO_RECV, 1, 2, vectors);
-    if (count <= 0 || (uint32_t)count > len || !before(c, end))
-        return -1;
-    os_sync_before_read(target, count);
+    count = nbd_checked_count(c, len, count, end);
+    if (count > 0)
+        os_sync_before_read(target, count);
     return count;
 }
 
@@ -92,7 +90,7 @@ static int wired_link(struct nbd_client *c, uint64_t end)
     if (open_service(c, end, 0, &ncd))
         return -1;
     do {
-        if (!before(c, end))
+        if (!nbd_before(c, end))
             return -1;
         memset(reply, 0xff, sizeof(reply));
         vector(0, reply, sizeof(reply));
@@ -112,7 +110,7 @@ static int socket_startup(struct nbd_client *c, uint32_t host, uint64_t end)
     if (open_service(c, end, 1, &so) || open_service(c, end, 2, &kd) || so == kd)
         return -1;
     do {
-        if (!before(c, end))
+        if (!nbd_before(c, end))
             return -1;
         memset(reply, 0xff, sizeof(reply));
         os_sync_after_write(reply, sizeof(reply));
@@ -121,15 +119,15 @@ static int socket_startup(struct nbd_client *c, uint32_t host, uint64_t end)
         os_sync_before_read(reply, sizeof(reply));
     } while ((int32_t)reply[0] == -29);
     if (((int32_t)reply[0] != -15 && reply[0] != 0) || close_service(c, end, &kd) ||
-        !before(c, end) || os_ioctl(so, SO_START, NULL, 0, NULL, 0) != 0)
+        !nbd_before(c, end) || os_ioctl(so, SO_START, NULL, 0, NULL, 0) != 0)
         return -1;
     uint32_t ip;
     do {
-        if (!before(c, end))
+        if (!nbd_before(c, end))
             return -1;
         ip = (uint32_t)os_ioctl(so, SO_HOST, NULL, 0, NULL, 0);
     } while (!ip);
-    return ip == host && before(c, end) ? 0 : -1;
+    return ip == host && nbd_before(c, end) ? 0 : -1;
 }
 
 int nd_net_connect(struct nbd_client *c, const struct nd_profile *p, uint64_t end)
@@ -143,17 +141,17 @@ int nd_net_connect(struct nbd_client *c, const struct nd_profile *p, uint64_t en
     control[0] = 2;
     control[1] = 1;
     os_sync_after_write(control, 12);
-    if (!before(c, end))
+    if (!nbd_before(c, end))
         return -1;
     sock = os_ioctl(so, SO_SOCKET, control, 12, NULL, 0);
-    if (sock < 0 || !before(c, end))
+    if (sock < 0 || !nbd_before(c, end))
         return -1;
     control[0] = sock;
     control[1] = 1; /* has_addr */
     control[2] = 0x08020000u | p->server_port;
     control[3] = p->server_ipv4;
     os_sync_after_write(control, 36);
-    if (os_ioctl(so, SO_CONNECT, control, 36, NULL, 0) != 0 || !before(c, end))
+    if (os_ioctl(so, SO_CONNECT, control, 36, NULL, 0) != 0 || !nbd_before(c, end))
         return -1;
     c->send = send_part;
     c->recv = recv_part;

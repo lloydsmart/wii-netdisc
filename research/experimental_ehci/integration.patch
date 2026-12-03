@@ -5,8 +5,8 @@
 @@ -26,0 +28,5 @@
 +#ifdef ND_EHCI_SD_ONLY
 +#include "nd_vectors.h"
-+#define InvalidateVector nd_invalidate_vectors
-+#define FlushVector nd_flush_vectors
++#define InvalidateVector(v, i, o) nd_cache_vectors(v, 2, (i) + (o), 0)
++#define FlushVector(v, i, o) nd_cache_vectors(v, i, (i) + (o), 1)
 +#else
 @@ -27,0 +34 @@
 +#endif
@@ -15,27 +15,24 @@
 @@ -102,0 +111,2 @@
 +#endif
 +
-@@ -118,0 +129,35 @@
+@@ -117,0 +128,31 @@
++
 +#ifdef ND_EHCI_SD_ONLY
-+int nd_valid_sd(ipcmessage *message)
++int nd_valid_sd(const nd_ioctlv *call)
 +{
-+	u32 cmd = message->ioctlv.command;
-+	u32 inlen = message->ioctlv.num_in, iolen = message->ioctlv.num_io;
-+	ioctlv *vector = message->ioctlv.vector;
++	u32 cmd = call->command;
++	ioctlv *vector = call->vector;
 +
 +	/* Neither an unsupported command nor SD WFS may touch caller vectors. */
 +	switch (cmd) {
 +	case SDHC_IOCTL_INIT:
 +	case SDHC_IOCTL_ISINSERTED:
-+		if (inlen || iolen)
-+			return 0;
-+		break;
++		return nd_list(call, 0, 0);
 +	case SDHC_IOCTL_READ:
 +	case SDHC_IOCTL_WRITE: {
 +		u32 count, sector;
-+		if (!((inlen == 2 && iolen == 1) ||
-+		      (cmd == SDHC_IOCTL_WRITE && inlen == 3 && !iolen)) ||
-+		    !nd_list(message, 3) || !nd_arg(vector[0], 4) || !nd_arg(vector[1], 4))
++		if (!nd_transfer_list(call, 3, cmd == SDHC_IOCTL_WRITE) ||
++		    !nd_args(vector, 2, 4))
 +			return 0;
 +		sector = *(u32 *)vector[0].data;
 +		count = *(u32 *)vector[1].data;
@@ -50,74 +47,73 @@
 +	return 1;
 +}
 +#endif
-+
-@@ -167,0 +213 @@
+@@ -167,0 +209 @@
 +#ifndef ND_EHCI_SD_ONLY
-@@ -191,0 +238 @@
+@@ -191,0 +234 @@
 +#endif
 --- a/source/ehci-module/Makefile
 +++ b/source/ehci-module/Makefile
 @@ -0,0 +1 @@
 +# Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions.
-@@ -39 +40,5 @@
+@@ -39 +40,6 @@
 -		wbfs.o
 +		sdhc_local.o			\
++		sdio_local.o			\
 +		nd_arena.o			\
 +		nd_ios.o			\
 +		nd_net.o			\
 +		nbd.o
-@@ -45,0 +51,6 @@
+@@ -45,0 +52,8 @@
 +
 +# Compile the SD-only server in this module. Other users keep the archive version.
 +sdhc_local.o: sdhc_local.c
 +	$(CC) $(CFLAGS) -DND_EHCI_SD_ONLY -c -o $@ $<
++
++sdio_local.o: CFLAGS += -ffreestanding -fno-builtin
 +
 +nd_arena.o nd_ios.o nd_net.o nbd.o: CFLAGS += -std=gnu99
 --- a/source/ehci-module/loop.c
 +++ b/source/ehci-module/loop.c
 @@ -23,0 +24 @@
 +/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
-@@ -31,0 +33,4 @@
+@@ -31,0 +33,2 @@
 +#include "nd_ios.h"
 +#include "nd_vectors.h"
-+#define InvalidateVector nd_invalidate_vectors
-+#define FlushVector nd_flush_vectors
-@@ -37 +41,0 @@
+@@ -37 +39,0 @@
 -#include "usbstorage.h"
-@@ -39 +42,0 @@
+@@ -39 +40,0 @@
 -#include "wbfs.h"
-@@ -50,2 +53 @@
+@@ -50,2 +51 @@
 -static u32 ums_mode   = 0;
 -static u32 watchdog   = 1;
 +static u32 next_child = 1;
-@@ -56 +58 @@
+@@ -56 +56 @@
 -	s32 v = 0;
 +	u32 v = 0;
-@@ -70,0 +73,2 @@
+@@ -70,0 +71,2 @@
 +		if (v > 0xffff)
 +			return 0;
-@@ -81 +85,42 @@
+@@ -81 +83,40 @@
 -s32 __EHCI_Ioctlv(s32 fd, u32 cmd, ioctlv *vector, u32 inlen, u32 iolen, s32 *ack)
 +/* Both the libogc USBv0 calls and an all-input transmit transfer fit
 + * these shapes. Receiving always needs an output vector. */
-+static int valid_usb(ipcmessage *message)
++static int valid_usb(const nd_ioctlv *call)
 +{
-+	ioctlv *v = message->ioctlv.vector;
-+	u32 ins = message->ioctlv.num_in, outs = message->ioctlv.num_io;
-+	switch (message->ioctlv.command) {
++	ioctlv *v = call->vector;
++	u32 outs = call->num_io;
++	switch (call->command) {
 +	case USB_IOCTL_DEVREMOVALHOOK:
 +	case USB_IOCTL_DEVINSERTHOOK:
 +		return 1;
 +	case USB_IOCTL_CTRLMSG:
-+		if (!((ins == 6 && outs == 1) || (ins == 7 && !outs)) || !nd_list(message, 7) ||
-+		    !nd_arg(v[0], 1) || !nd_arg(v[1], 1) || !nd_arg(v[2], 2) ||
-+		    !nd_arg(v[3], 2) || !nd_arg(v[4], 2) || !nd_arg(v[5], 1))
++		if (!nd_transfer_list(call, 7, 1) ||
++		    !nd_args(v, 2, 1) || !nd_args(v + 2, 3, 2) || !nd_args(v + 5, 1, 1))
 +			return 0;
 +		return (outs || !(*(u8 *)v[0].data & USB_ENDPOINT_IN)) &&
 +		       nd_dma_payload(v[6], swab16(*(u16 *)v[4].data), ND_USB_CONTROL_DMA);
 +	case USB_IOCTL_BLKMSG:
-+		if (!((ins == 2 && outs == 1) || (ins == 3 && !outs)) || !nd_list(message, 3) ||
-+		    !nd_arg(v[0], 1) || !nd_arg(v[1], 2))
++		if (!nd_transfer_list(call, 3, 1) ||
++		    !nd_args(v, 1, 1) || !nd_args(v + 1, 1, 2))
 +			return 0;
 +		/* Endpoint zero is control-only. Bits 4 through 6 are reserved. */
 +		if (!(*(u8 *)v[0].data & 0x0f) || (*(u8 *)v[0].data & 0x70))
@@ -126,8 +122,7 @@
 +		       nd_dma_payload(v[2], *(u16 *)v[1].data, ND_USB_BULK_DMA);
 +	case USB_IOCTL_GETDEVLIST: {
 +		u32 count;
-+		if (ins != 2 || outs != 2 || !nd_list(message, 4) || !nd_arg(v[0], 1) ||
-+		    !nd_arg(v[1], 1) || !nd_payload(v[2], 1, 1))
++		if (!nd_list(call, 2, 2) || !nd_args(v, 2, 1) || !nd_payload(v[2], 1, 1))
 +			return 0;
 +		count = *(u8 *)v[0].data;
 +		if (count > EHCI_MAX_ROOT_PORTS)
@@ -140,15 +135,18 @@
 +}
 +
 +s32 __EHCI_Ioctlv(s32 fd, u32 cmd, ioctlv *vector, u32 inlen, u32 iolen, int *ack)
-@@ -86,0 +132,7 @@
-+
+@@ -87,0 +129,7 @@
 +	/* The legacy hook never examines vectors and defers its reply. */
 +	if (cmd == USB_IOCTL_DEVREMOVALHOOK || cmd == USB_IOCTL_DEVINSERTHOOK) {
 +		nd_ios_ignore_hook();
 +		*ack = 0;
 +		return 0;
 +	}
-@@ -139,105 +190,0 @@
++
+@@ -89 +137 @@
+-	InvalidateVector(vector, inlen, iolen);
++	nd_cache_vectors(vector, cmd == USB_IOCTL_CTRLMSG ? 6 : 2, inlen + iolen, 0);
+@@ -139,105 +186,0 @@
 -	case USB_IOCTL_DEVREMOVALHOOK:
 -	case USB_IOCTL_DEVINSERTHOOK: {
 -		/* Do not reply */
@@ -254,7 +252,10 @@
 -		break;
 -	}
 -
-@@ -283,29 +229,0 @@
+@@ -250 +193 @@
+-	FlushVector(vector, inlen, iolen);
++	nd_cache_vectors(vector, inlen, inlen + iolen, 1);
+@@ -283,29 +225,0 @@
 -void __EHCI_Watchdog(void)
 -{
 -	void *buffer = NULL;
@@ -284,30 +285,37 @@
 -	}
 -}
 -
-@@ -326 +244,3 @@
+@@ -326,7 +240 @@
 -	os_device_register(DEVICE, ret);
-+	ret = os_device_register(DEVICE, *queuehandle);
-+	if (ret < 0)
-+		return ret;
-@@ -329 +249,3 @@
+-
+-	/* Register SDHC device */
 -	SDHC_RegisterDevice(*queuehandle);
+-
+-	/* Create watchdog timer */
+-	ret = os_create_timer(WATCHDOG_TIMER, WATCHDOG_TIMER, ret, 0);
++	ret = os_device_register(DEVICE, *queuehandle);
+@@ -335,0 +244,10 @@
++	/* Register SDHC device */
 +	ret = SDHC_RegisterDevice(*queuehandle);
 +	if (ret < 0)
 +		return ret;
-@@ -332 +254 @@
--	ret = os_create_timer(WATCHDOG_TIMER, WATCHDOG_TIMER, ret, 0);
++
++	/* Create watchdog timer */
 +	ret = os_create_timer(WATCHDOG_TIMER, WATCHDOG_TIMER, *queuehandle, 0);
-@@ -338,0 +261,3 @@
++	if (ret < 0)
++		return ret;
++
+@@ -338,0 +257,3 @@
 +	/* Provider initialization latches terminal refusal on failure. The
 +	 * registered generic USB and SD services still enter dispatch. */
 +	(void)nd_ios_init(*queuehandle);
-@@ -345 +270 @@
+@@ -345 +266 @@
 -	s32 ret;
 +	int ret;
-@@ -355 +280 @@
+@@ -355 +276 @@
 -		s32 ack = 1;
 +		int ack = 1;
-@@ -358,10 +283,10 @@
+@@ -358,10 +279,10 @@
 -		os_message_queue_receive(queuehandle, (void *)&message, 0);
 -
 -		/* Stop watchdog timer */
@@ -328,24 +336,28 @@
 +			/* A null message is the stock periodic disk watchdog.
 +			 * Its physical-disk keepalive has no network analogue. */
 +			nd_ios_tick();
-@@ -369,0 +295,7 @@
+@@ -369,0 +291,8 @@
 +		/* A dequeued close revokes its binding before polling results. */
-+		if (message->command == IOS_CLOSE && nd_ios_close(message->fd)) {
++		u32 command = message->command, fd = message->fd;
++		if (command == IOS_CLOSE && nd_ios_close(fd)) {
 +			nd_ios_tick();
 +			nd_ios_ack(message, 0);
 +			continue;
 +		}
 +		nd_ios_tick();
-@@ -375 +307,4 @@
+@@ -372 +301 @@
+-		switch(message->command) {
++		switch(command) {
+@@ -375 +304,4 @@
 -			s32   resultfd = message->open.resultfd;
-+			if (!nd_ios_open_path(message)) {
++			if (!nd_ios_open_path(devpath)) {
 +				ret = IPC_EINVAL;
 +				break;
 +			}
-@@ -399 +334 @@
+@@ -399 +331 @@
 -				ret = resultfd;
 +				ret = nd_ios_open();
-@@ -405,3 +340,12 @@
+@@ -405,3 +337,12 @@
 -			if (!strncmp(devpath, DEVICE "/", sizeof(DEVICE)) && !ums_mode) {
 -				/* Open USB device */
 -				ret = __EHCI_OpenDevice(devpath + sizeof(DEVICE), resultfd);
@@ -361,34 +373,56 @@
 +				ret = __EHCI_OpenDevice(devpath + sizeof(DEVICE), next_child);
 +				if (ret >= 0)
 +					++next_child;
-@@ -425,5 +369,2 @@
+@@ -420 +361 @@
+-			if(message->fd == SDHC_FD) {
++			if(fd == SDHC_FD) {
+@@ -425,5 +366,2 @@
 -			/* Close USB device */
 -			if(ums_mode != message->fd)
 -				ehci_close_device(ehci_fd_to_dev(message->fd));
 -			else
 -				ums_mode = 0;
 +			/* Exact-root acquisition cookies never alias a USB child. */
-+			ehci_close_device(ehci_fd_to_dev(message->fd));
-@@ -435,0 +377,5 @@
-+
-+		case IOS_IOCTL:
-+			if (!nd_ios_dispatch(message, &ret, &ack))
-+				ret = IPC_EINVAL;
-+			break;
-@@ -443 +389,7 @@
++			ehci_close_device(ehci_fd_to_dev(fd));
+@@ -438,11 +376,22 @@
+-			ioctlv *vector = message->ioctlv.vector;
+-			u32     inlen  = message->ioctlv.num_in;
+-			u32     iolen  = message->ioctlv.num_io;
+-			u32     cmd    = message->ioctlv.command;
+-
 -			/* Parse IOCTLV command */
-+			/* Refuse SD WFS inside the EHCI-specific SD server. */
-+			if (message->fd != SDHC_FD && nd_ios_dispatch(message, &ret, &ack))
-+				break;
-+			if (!(message->fd == SDHC_FD ? nd_valid_sd(message) : valid_usb(message))) {
+-			if (message->fd == SDHC_FD)
+-				ret = SDHC_Ioctlv(cmd, vector, inlen, iolen);
+-			else
+-				ret = __EHCI_Ioctlv(message->fd, cmd, vector, inlen, iolen, &ack);
+-
++			nd_ioctlv call;
++			nd_decode_ioctlv(&call, message);
++			if (fd == SDHC_FD) {
 +				ret = IPC_EINVAL;
++				if (nd_valid_sd(&call))
++					ret = SDHC_Ioctlv(call.command, call.vector, call.num_in, call.num_io);
 +				break;
 +			}
-@@ -457,3 +408,0 @@
++			switch (call.command) {
++			case ND_PREPARE:
++			case ND_ARM:
++			case ND_STATUS:
++			case ND_WFS_OPEN:
++			case ND_WFS_READ:
++				ack = 0;
++				ret = nd_ios_dispatch(message, fd, &call);
++				break;
++			default:
++				ret = IPC_EINVAL;
++				if (valid_usb(&call))
++					ret = __EHCI_Ioctlv(fd, call.command, call.vector, call.num_in, call.num_io, &ack);
++			}
+@@ -457,3 +405,0 @@
 -		/* Restart watchdog timer */
 -		os_restart_timer(timerId, WATCHDOG_TIMER, 0);
 -
-@@ -462 +411 @@
+@@ -462 +408 @@
 -			os_message_queue_ack(message, ret);
 +			nd_ios_ack(message, ret);
 --- a/source/ehci-module/tinyehci/ehci-mem.c
@@ -427,16 +461,42 @@
 +	ehci->ctrl_buffer = USB_Alloc(sizeof(usbctrlrequest));
 +	if (!ehci->ctrl_buffer)
 +		return -ENOMEM;
-@@ -432 +435 @@
+@@ -322,2 +325,5 @@
+-		if (count != len)
+-			count -= (count % maxpacket);
++		if (count != len) {
++			if (maxpacket <= 0 || maxpacket > count || (maxpacket & (maxpacket - 1)))
++				return -EINVAL;
++			count &= ~(maxpacket - 1);
++		}
+@@ -341 +347 @@
+-static void qh_end_transfer (void)
++static void qh_end_transfer(struct ehci_urb *urb)
+@@ -350 +356 @@
+-                        qtd->urb->actual_length += qtd->length - QTD_LENGTH (token);
++                        urb->actual_length += qtd->length - QTD_LENGTH (token);
+@@ -375 +381 @@
+-                qtd->urb->actual_length = error;
++                urb->actual_length = error;
+@@ -432 +438 @@
 -	buf = urb->transfer_dma;
 +	buf = len ? urb->transfer_dma : 0;
-@@ -680 +683,2 @@
+@@ -448,0 +455,2 @@
++		if (this_qtd_len < 0)
++			goto cleanup;
+@@ -488,2 +495,0 @@
+-		} else if(!(urb->transfer_buffer_length % maxpacket)) {
+-			//one_more = 1;
+@@ -637 +643 @@
+-        qh_end_transfer();
++        qh_end_transfer(urb);
+@@ -680 +686,2 @@
 -                ehci_dbg("alloc another buffer %p %p\n",buf,urb.transfer_buffer);
 +                if (!urb.transfer_buffer)
 +                        return -ENOMEM;
-@@ -1013 +1016,0 @@
+@@ -1013 +1019,0 @@
 -#include "usbstorage.h"
-@@ -1101 +1103,0 @@
+@@ -1101 +1106,0 @@
 -#include "usbstorage.c"
 --- a/source/ehci-module/usb_os.c
 +++ b/source/ehci-module/usb_os.c
@@ -478,3 +538,91 @@
 -
 -	return (void *)addr;
 +	return nd_ehci_dma_alloc(size, alignment, crossing);
+--- a/source/ehci-module/sdio_local.c
++++ b/source/ehci-module/sdio_local.c
+@@ -32,0 +33 @@
++/* Wii NetDisc EHCI-private retry addressing, 2026-12-03. GPL-3.0-only additions. */
+@@ -621 +622,2 @@
+-bool sdio_ReadSectors(sec_t sector, sec_t numSectors,void* buffer)
++/* The selected card's addressing mode is stable during this synchronous request. */
++static bool sdio_transfer(u32 cmd, sec_t sector, sec_t count, void *buffer)
+@@ -623,2 +625,2 @@
+-	u32 i;
+-	s32 ret;
++	u32 last = __sd0_sdhc ? UINT32_MAX : UINT32_MAX / PAGE_SIZE512;
++	u32 address, i;
+@@ -626,2 +628,2 @@
+-	/* No buffer */
+-	if (!buffer)
++	if (!buffer || sector > last || (count && count - 1 > last - sector) ||
++	    count > UINT32_MAX / PAGE_SIZE512)
+@@ -628,0 +631 @@
++	address = __sd0_sdhc ? sector : sector * PAGE_SIZE512;
+@@ -630,5 +633,3 @@
+-	/* Read loop */
+-	for (i = 0; i < 10; i++) {
+-		/* Select card */
+-		ret = __sd0_select();
+-		if (ret < 0)
++	for (i = 0; i < 10; ++i) {
++		s32 ret;
++		if (__sd0_select() < 0)
+@@ -636,9 +637,2 @@
+-
+-		/* Check if SDHC */
+-		if (!__sd0_sdhc)
+-			sector *= PAGE_SIZE512;
+-
+-		/* Send command */
+-		ret = __sdio_sendcommand(SDIO_CMD_READMULTIBLOCK, SDIOCMD_TYPE_AC, SDIO_RESPONSE_R1, sector, numSectors, PAGE_SIZE512, buffer, NULL, 0);
+-
+-		/* Deselect card */
++		ret = __sdio_sendcommand(cmd, SDIOCMD_TYPE_AC, SDIO_RESPONSE_R1, address,
++		                         count, PAGE_SIZE512, buffer, NULL, 0);
+@@ -646 +639,0 @@
+-
+@@ -650 +642,0 @@
+-
+@@ -654 +646 @@
+-bool sdio_WriteSectors(sec_t sector, sec_t numSectors,const void* buffer)
++bool sdio_ReadSectors(sec_t sector, sec_t numSectors, void *buffer)
+@@ -656,27 +648,2 @@
+-	u32 i;
+-	s32 ret;
+-
+-	/* No buffer */
+-	if (!buffer)
+-		return false;
+-
+-	/* Write loop */
+-	for (i = 0; i < 10; i++) {
+-		/* Select card */
+-		ret = __sd0_select();
+-		if (ret < 0)
+-			continue;
+-
+-		/* Check if SDHC */
+-		if (!__sd0_sdhc)
+-			sector *= PAGE_SIZE512;
+-
+-		/* Send command */
+-		ret = __sdio_sendcommand(SDIO_CMD_WRITEMULTIBLOCK, SDIOCMD_TYPE_AC, SDIO_RESPONSE_R1, sector, numSectors, PAGE_SIZE512, (char *)buffer, NULL, 0);
+-
+-		/* Deselect card */
+-		__sd0_deselect();
+-
+-		if (ret >= 0)
+-			return true;
+-	}
++	return sdio_transfer(SDIO_CMD_READMULTIBLOCK, sector, numSectors, buffer);
++}
+@@ -684 +651,3 @@
+-	return false;
++bool sdio_WriteSectors(sec_t sector, sec_t numSectors, const void *buffer)
++{
++	return sdio_transfer(SDIO_CMD_WRITEMULTIBLOCK, sector, numSectors, (void *)buffer);
+--- a/source/ehci-module/tinyehci/ehci.h
++++ b/source/ehci-module/tinyehci/ehci.h
+@@ -95 +95 @@
+-};
++} __attribute__((aligned(8))); /* EHCI-private state precedes the kept stack. */

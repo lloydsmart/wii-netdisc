@@ -197,6 +197,39 @@ class EHCITests(unittest.TestCase):
         )
         subprocess.run([program], check=True, timeout=5)
 
+    def test_socket_wrapper_deadlines_and_partial_counts(self):
+        fixture = ex.ROOT / "tests/native_ehci"
+        program = self.work / "socket-fixture"
+        subprocess.run(
+            [
+                "gcc",
+                "-std=c99",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-O2",
+                "-iquote",
+                fixture / "ownership",
+                "-iquote",
+                ex.MODULE,
+                fixture / "net_fixture.c",
+                ex.MODULE / "nd_net.c",
+                ex.MODULE / "nbd.c",
+                "-o",
+                program,
+            ],
+            check=True,
+        )
+        # Successful connection with partial/invalid/late socket I/O, then
+        # reach the deadline inside each of the 14 startup calls in isolation.
+        for expire_on in range(15):
+            with self.subTest(expire_on=expire_on):
+                subprocess.run([program, str(expire_on), "0"], check=True, timeout=5)
+        # Each management service can independently report an IPC or service failure.
+        for fault in range(1, 5):
+            with self.subTest(fault=fault):
+                subprocess.run([program, "0", str(fault)], check=True, timeout=5)
+
     def test_dma_allocations_and_quarantined_tail(self):
         path = self.work / "arena.so"
         subprocess.run(
@@ -390,6 +423,7 @@ class EHCITests(unittest.TestCase):
             "tinyehci.o",
             "usb_os.o",
             "sdhc_local.o",
+            "sdio_local.o",
             "nd_arena.o",
             "nd_ios.o",
             "nd_net.o",
@@ -402,6 +436,7 @@ class EHCITests(unittest.TestCase):
         commands = footprint.recipe(tc, names)
         self.assertIn("-DND_EHCI_SD_ONLY", commands[5])
         self.assertEqual(commands[5][-1], "sdhc_local.c")
+        self.assertEqual(commands[6][-3:], ["-o", "sdio_local.o", "sdio_local.c"])
         self.assertTrue(all("-std=gnu99" in command for command in commands[-4:]))
         link = [
             driver,
@@ -417,12 +452,14 @@ class EHCITests(unittest.TestCase):
             "-o",
             "ehci-module.elf.orig",
         ]
+        ordinary_recipe = footprint.repro.lib_recipe(tc)
+        ordinary_recipe[-1][1] = "rcsD"
         trace = "\n".join(
             [
                 "$ g++ stripios_src/main.cpp -o stripios",
-                "$ make --trace -C source/cios-lib",
+                "$ make --trace -C source/cios-lib ARFLAGS=rcsD",
                 f"make: Entering directory '{libdir}'",
-                *map(shlex.join, footprint.repro.lib_recipe(tc)),
+                *map(shlex.join, ordinary_recipe),
                 f"make: Leaving directory '{libdir}'",
                 "$ make --trace -C source/ehci-module STRIP=../../stripios",
                 f"make: Entering directory '{ehci}'",
@@ -434,6 +471,8 @@ class EHCITests(unittest.TestCase):
         )
         self.assertEqual(footprint.object_order(trace, driver), names)
         self.assertIn(link, footprint.trace_inputs(self.work, tc, trace, names, False))
+        with self.assertRaisesRegex(ValueError, "cios-lib compile/archive order and flags"):
+            footprint.trace_inputs(self.work, tc, trace.replace("ar rcsD", "ar rcs"), names, False)
         with self.assertRaises(ValueError):
             footprint.trace_inputs(
                 self.work, tc, trace.replace("-DND_EHCI_SD_ONLY", "-DOTHER"), names, False

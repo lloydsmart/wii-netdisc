@@ -21,6 +21,6 @@ typedef struct {
             ioctlv *vector;
         } ioctlv;
     };
-} ipcmessage;
+} __attribute__((packed)) ipcmessage;
 enum { IOS_OPEN = 1, IOS_IOCTLV = 7 };
 #endif

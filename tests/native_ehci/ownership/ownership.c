@@ -25,6 +25,20 @@ static void *worker_arg;
 static u32 queued_job;
 static int completion_flushed, private_error, wake_error, wake_attempts, public_wake;
 
+#ifdef ND_EHCI_FIXTURE
+/* Treat the relocated host image as its own backing, as in the PPC fixture.
+ * This allows independent checks on the real private provider and arena. */
+int nd_fixture_backing(uintptr_t first, uint32_t bytes, uintptr_t *backing)
+{
+    extern char __executable_start[], _end[];
+    if (first < (uintptr_t)__executable_start || first >= (uintptr_t)_end ||
+        bytes > (uintptr_t)_end - first)
+        return 0;
+    *backing = first;
+    return 1;
+}
+#endif
+
 static void watch(unsigned offset, size_t n)
 {
     assert(!(offset & 31) && !(n & 31));
@@ -204,9 +218,9 @@ static ipcmessage *message(unsigned off, unsigned cmd, unsigned ins, unsigned ou
 static int dispatch(ipcmessage *m)
 {
     assert(!nd_ios_message(m));
-    int ack = 1, result = -1;
-    assert(nd_ios_dispatch(m, &result, &ack) && !ack);
-    return result;
+    nd_ioctlv call;
+    nd_decode_ioctlv(&call, m);
+    return nd_ios_dispatch(m, m->fd, &call);
 }
 
 static void begin_read(void)
@@ -322,14 +336,22 @@ static int generic(ipcmessage *m, void *output)
     m->ioctlv.vector[0] = (ioctlv){cpu + 0x1800, 4};
     m->ioctlv.vector[1] = (ioctlv){cpu + 0x1840, 4};
     m->ioctlv.vector[2] = (ioctlv){output, 4};
-    int ok = nd_list(m, 3);
+    nd_ioctlv call;
+    nd_decode_ioctlv(&call, m);
+    int ok = nd_list(&call, 2, 1);
     if (ok) {
-        nd_invalidate_vectors(m->ioctlv.vector, 2, 1);
+        nd_cache_vectors(call.vector, 0, 3, 0);
         memset(output, 0xee, 4);
-        nd_flush_vectors(m->ioctlv.vector, 2, 1);
+        nd_cache_vectors(call.vector, 2, 3, 1);
     }
     assert(nd_ios_ack(m, ok ? 0 : -1) == 0);
     return ok;
+}
+
+static int available(const void *p, u32 size)
+{
+    struct lines span;
+    return caller_lines(p, size, &span);
 }
 
 static void check_ambiguity(int also_lose_read)
@@ -343,7 +365,7 @@ static void check_ambiguity(int also_lose_read)
     assert(dispatch(ambiguous) == 0);
     assert(ambiguous_replies == 1 && held_replies == 1 && held_result < 0 && !provider.active);
     assert(provider.state == ND_FAILED && nd_ios_message(ambiguous));
-    assert(nd_ios_caller_span(alias + BUFFER, 1) == !also_lose_read);
+    assert(available(alias + BUFFER, 1) == !also_lose_read);
     assert(nd_ios_message((void *)(alias + 0x400)));
     assert(!generic(other, alias + 0x1903) && !generic(other, cpu + 0x191c));
     assert(generic(other, cpu + 0x1a03));
@@ -357,26 +379,24 @@ static void check_ambiguity(int also_lose_read)
     *second->ioctlv.vector = (ioctlv){cpu + 0x1b00, 4};
     ambiguous = second;
     assert(dispatch(second) == 0 && ambiguous_replies == 2);
-    assert(nd_ios_message(other) && provider.halted && !nd_ios_caller_span(alias + 0x1903, 4) &&
-           !nd_ios_caller_span(alias + 0x1b00, 4));
+    assert(nd_ios_message(other) && provider.halted && !available(alias + 0x1903, 4) &&
+           !available(alias + 0x1b00, 4));
 }
 
 static void check_handoff(void)
 {
     initialize();
     begin_read();
-    assert(!nd_ios_caller_span(alias + BUFFER, 1));
+    assert(!available(alias + BUFFER, 1));
     complete_read();
-    assert(held_replies == 1 && held_result == 0 && nd_ios_caller_span(alias + BUFFER, 1));
+    assert(held_replies == 1 && held_result == 0 && available(alias + BUFFER, 1));
     for (unsigned i = 0; i < 64; ++i)
         assert(ram[BUFFER + i] == (i >= 3 && i < 39 ? 0xab : 0x51));
-    assert(!nd_ios_caller_span((void *)(UINTPTR_MAX - 31), 1));
-    assert(!nd_ios_caller_span((void *)(UINTPTR_MAX - 7), 16));
-    assert(!nd_ios_caller_span((void *)0xc1000040, 32));
-    assert(!nd_ios_caller_span((void *)0x017ffffc, 8));
-    assert(!nd_ios_caller_span((void *)0x93780004, 1));
-    assert(nd_ios_overlap(cpu + 0x3000, 1, alias + 0x301f, 1));
-    assert(!nd_ios_overlap(cpu + 0x3000, 1, alias + 0x3020, 1));
+    assert(!available((void *)(UINTPTR_MAX - 31), 1));
+    assert(!available((void *)(UINTPTR_MAX - 7), 16));
+    assert(!available((void *)0xc1000040, 32));
+    assert(!available((void *)0x017ffffc, 8));
+    assert(!available((void *)0x93780004, 1));
     ipcmessage *hook = message(0x600, 0, 0, 0, 0);
     for (unsigned i = 0; i < 6; ++i) {
         assert(!nd_ios_message(hook));
@@ -391,16 +411,78 @@ static void check_handoff(void)
     opened->command = IOS_OPEN;
     opened->open.device = (char *)cpu + 0x1c1d;
     strcpy(opened->open.device, "/dev/usb2");
-    assert(!nd_ios_message(opened) && opened->command == IOS_OPEN && nd_ios_open_path(opened));
+    assert(!nd_ios_message(opened) && opened->command == IOS_OPEN &&
+           nd_ios_open_path(opened->open.device));
     assert(!strcmp(opened->open.device, "/dev/usb2") && !invalidations[0x800 / 32] &&
            !invalidations[0x1c00 / 32] && !invalidations[0x1c20 / 32]);
     ambiguous = opened;
     assert(nd_ios_ack(opened, provider.control) != 0);
-    assert(!nd_ios_caller_span(alias + 0x1c00, 1) && !nd_ios_caller_span(alias + 0x1c3f, 1));
+    assert(!available(alias + 0x1c00, 1) && !available(alias + 0x1c3f, 1));
     ipcmessage *next = (void *)(cpu + 0x900);
     next->command = IOS_OPEN;
     next->open.device = (char *)alias + 0x1c1d;
-    assert(!nd_ios_message(next) && !nd_ios_open_path(next) && nd_ios_ack(next, -1) == 0);
+    assert(!nd_ios_message(next) && !nd_ios_open_path(next->open.device) &&
+           nd_ios_ack(next, -1) == 0);
+}
+
+static void check_vectors(void)
+{
+    initialize();
+    /* Use an unaligned IPC and an aligned descriptor list in the next page.
+     * Poison the packed fields after copying them so stale rereads cannot
+     * silently pass. The original pointer remains the only reply identity. */
+    ipcmessage *m = message(0x301, ND_STATUS, 0, 1, 0x1000);
+    nd_ioctlv call;
+    u32 fd = m->fd;
+    m->ioctlv.vector[0] = (ioctlv){cpu + 0x2001, 4};
+    assert(!nd_ios_message(m));
+    nd_decode_ioctlv(&call, m);
+    m->fd = m->ioctlv.command = m->ioctlv.num_io = UINT32_MAX;
+    m->ioctlv.vector = NULL;
+    assert(nd_ios_dispatch((ipcmessage *)((char *)m + 1), fd, &call) < 0 && ordinary_replies == 0);
+    assert(!nd_ios_dispatch(m, fd, &call) && ordinary_replies == 1);
+    assert(!nd_list(&call, 0, 1)); /* Reply has retired the admission slot. */
+    u32 state;
+    memcpy(&state, cpu + 0x2001, sizeof(state));
+    assert(state == ND_BOUND);
+
+    m = message(0x500, 0, 2, 2, 0x1000);
+    nd_decode_ioctlv(&call, m);
+    ioctlv *v = call.vector;
+    v[0] = (ioctlv){cpu + 0x2000, 1};
+    v[1] = (ioctlv){alias + 0x201f, 1};
+    v[2] = (ioctlv){cpu + 0x2020, 1};
+    v[3] = (ioctlv){alias + 0x2040, 1};
+    assert(!nd_ios_message(m) && nd_list(&call, 2, 2));
+    assert(provider.current->count == 6 && !nd_ios_ack(m, 0));
+
+    v[3] = (ioctlv){alias + 0x203f, 34}; /* Hits output 2's final line. */
+    ambiguous = m;
+    assert(!nd_ios_message(m) && !nd_list(&call, 2, 2));
+    assert(nd_ios_ack(m, -1) && ambiguous_replies == 1);
+    assert(!available(cpu + 0x2060, 1) && available(cpu + 0x2080, 1));
+    m = message(0x600, 0, 1, 0, 0x1800);
+    nd_decode_ioctlv(&call, m);
+    call.vector[0] = (ioctlv){alias + 0x181f, 1}; /* Same line as its table. */
+    assert(!nd_ios_message(m) && !nd_list(&call, 1, 0) && !nd_ios_ack(m, -1));
+    call.vector[0] = (ioctlv){alias + 0x61f, 1}; /* Same line as the IPC. */
+    assert(!nd_ios_message(m) && !nd_list(&call, 1, 0) && !nd_ios_ack(m, -1));
+    call.vector[0] = (ioctlv){(void *)UINTPTR_MAX, 0};
+    assert(!nd_ios_message(m) && nd_list(&call, 1, 0) && provider.current->count == 2 &&
+           !nd_ios_ack(m, 0));
+    call.vector = (ioctlv *)(cpu + 0x1801);
+    assert(!nd_ios_message(m) && !nd_list(&call, 1, 0) && !nd_ios_ack(m, -1));
+    /* Match the declared shape before looking at even a single table byte. */
+    call.vector = (void *)UINTPTR_MAX;
+    call.num_io = UINT32_MAX;
+    assert(!nd_ios_message(m) && !nd_transfer_list(&call, 7, 1) && provider.current->count == 1 &&
+           !nd_ios_ack(m, -1));
+#ifdef ND_EHCI_FIXTURE
+    assert(!available(&provider, 1) && !available(&work, 1) && !available(&done, 1));
+    assert(!available(&client, 1) && !available(&saved_profile, 1));
+    assert(!available(nd_ehci_window() - 1, 1) && !available(nd_ehci_rx(), 1));
+    assert(available(watched, sizeof(watched))); /* Relocated fixture backing is recognized. */
+#endif
 }
 
 static u32 model_elapsed(unsigned phase, u32 us)
@@ -486,6 +568,10 @@ int main(int argc, char **argv)
         return 0;
     }
 #endif
+    if (!strcmp(argv[1], "vectors")) {
+        check_vectors();
+        return 0;
+    }
     int notifications = !strcmp(argv[1], "notifications");
     assert(notifications || !strcmp(argv[1], "ownership"));
     if (notifications) {

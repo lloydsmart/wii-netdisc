@@ -11,9 +11,9 @@ remains the fallback static-fit evidence.
 ## Integration and launch
 
 The [patch](integration.patch) applies to the pinned EHCI Makefile, dispatcher,
-USB arena and TinyEHCI memory/controller sources. The overlay also copies
-the pinned SDHC server to `ehci-module/sdhc_local.c` before applying its
-EHCI-specific changes. The regular shared archive compiles its original
+USB arena and TinyEHCI memory/controller sources. The overlay copies
+the pinned SDHC server and SDIO driver to `ehci-module/sdhc_local.c` and
+`ehci-module/sdio_local.c` before applying EHCI-specific changes. The regular shared archive compiles its original
 source bytes. Both DIPP sources and both linker scripts come from the stock
 tree. Exact-root opens still perform first discovery. USB children retain
 VID/PID matching, control and bulk transfers. Ordinary SD commands and controller
@@ -206,8 +206,8 @@ test process. The Wii link contains the production provider and controller.
 
 ## Acceptance and evidence
 
-**Source-verified.** Five patch targets and the source of the private SD copy
-match the pinned d2x revision. The ordinary shared library, the stock DIPP
+**Source-verified.** The patch targets and both private SD source preimages
+come from the pinned d2x revision. The ordinary shared library, the stock DIPP
 sources and both linker scripts retain their upstream bytes.
 **Experimentally verified on the development host.** The ordinary tests
 exercise the shared C codec, arena allocator, worker notification, caller
@@ -217,8 +217,11 @@ required from separately approved experiments. The [first A attempt](first-attem
 failed on trial 23 after 22 passes. The [second A attempt](second-attempt.md)
 passed 57 of 58 trials. Its late controller-span acknowledgement failed the
 strict deadline. The [first Experiment B attempt](first-b-attempt.md) stopped
-during stock reconciliation. Read-only replay verified the retained stock
-link. Replacement measurements remain open.
+during stock reconciliation. In the [second B attempt](second-b-attempt.md)
+both sides linked and converted. The collector stopped at replacement stack
+alignment, and independent placement review found a fifth executable page.
+The historical A and B verdicts apply to their respective measured inputs.
+The revised implementation awaits independent review and measurement.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -286,6 +289,65 @@ dispatcher across expiry even when the worker and private alarm have
 progressed. A dispatcher that never returns instead exhausts the independent
 supervisor limit.
 
+## Replacement changes since B-002
+
+The dispatcher copies the packed IOCTLV fields into one naturally aligned
+16-byte ILP32 local and routes only the five provider commands through
+`nd_ios_dispatch`. It retains the original message for acknowledgement.
+USB, SD and provider admission share one descriptor walk. It claims the
+table before reading its entries, records canonical whole-line extents once
+in the existing loan and checks outputs against preceding operands. Inputs
+may share lines. The DMA check still uses the actual submitted address.
+Scalar acquisition and the later payload cache operations cover the admitted
+lines at their submitted CPU alias. Only the fixture needs the extra object
+exclusions for its relocated storage. All six corresponding production
+backings were inside the B-002 module reservation. Its ELF placed the arena
+at `0x13789300` (65,536 bytes), provider at `0x13799300` (428), saved profile
+at `0x137994c0` (256), work at `0x137995c0` (32), client at `0x137995e8`
+(72) and completion at `0x13799640` (32), all in `.bss`. Review those
+objects against the same link regions in the next pair.
+
+The only controller-state layout edit is eight-byte alignment on
+`struct ehci_hcd`. In the pinned upstream source the instance and pointer
+are private to TinyEHCI. The ordinary ILP32 fixture checks all 17 member
+offsets and compares the entire header with stock after removing that
+attribute and its comment. The four new tail bytes round the object from
+252 to 256 bytes. At B-002's preceding address that would place the stack
+at `[0x137999a0, 0x1379c9a0)`. The next ELF must establish its actual
+address, both stack endpoints and the final writable pages.
+[Controller state and DMA descriptors](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/tinyehci/ehci.h)
+· [TinyEHCI instance](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/tinyehci.c)
+
+The following opportunities use the [measured B-002 contributions](second-b-attempt.md#executable-attribution).
+Revised ARM sizes and net savings await measurement.
+
+| Change | Baseline evidence and estimate |
+| --- | --- |
+| Shared IPC admission | Two extra 34-byte span bodies and one extra 46-byte argument body represent 114 bytes of duplication. A further 64-byte `object_owns` body and its six call sites served checks now needed only in the fixture. The old 258-byte USB walk and 308-byte provider walk overlapped in purpose. The replacement still pays for a shared walk, ownership checks and call sites. |
+| Decode once and route | The 1,200-byte dispatcher, 1,064-byte provider entry and 348-byte submission routine contained repeated field loads. Copy and call costs depend on r32 code generation. Neither whole function size nor a fixed number of bytes per field predicts the saving. |
+| USB packet boundaries | The 162-byte `qtd_fill` now checks the partial transfer's packet size before masking. Setup uses 8, control data 64 and bulk 512. Zero-length status bypasses the round-down. Removal of the signed call makes the 336-byte division member a possible gross saving. The separate 284-byte unsigned member has a live caller. |
+| USB error completion | The 96-byte completion routine now receives the active URB from `ehci_do_urb`. It accounts the qTDs, assigns a negative result on halt and releases the pool. Passing the owner and guarding the split are correctness costs of unknown executable size. |
+| Private SD driver | Both sector operations call one checked loop. It validates the sector range, transfer byte count and non-SDHC byte conversion before selecting the card. Every retry uses the same command address. Each former entry occupied 104 bytes. One loop can replace duplicated work, with new bounds and two public wrappers to charge. |
+| Shared transfer and deadline checks | The two old codec loops occupied 266 bytes together. B-002 repeated the clock comparison at 24 sites across the codec and transport. A single out-of-line comparison and one partial-transfer loop present an opportunity on the order of hundreds of bytes. Actual branches, call sequences, checks and compiler cloning determine the result. |
+
+The 16-byte request snapshot and changed call frames contribute to dispatcher
+or worker stack demand. The pass adds no persistent loan records, heap
+allocation, arena slices or kernel objects. Linker padding can affect the
+net writable cost of the four extra controller bytes. Table-driven
+command/GO decoding and a scheduling redesign were deferred.
+
+After independent review and signed merge, seek preparation approval for
+**one matched B pair**. Bind execution separately to the merged SHA and new
+populated plan digest. Verify the stock control, compare the two original
+and converted images, reconcile each changed section including padding and
+division members, and report both physical and virtual page sets. Examine
+the private SD provenance, negative completion, startup stack alignment,
+generated packed-field accesses and nested live stack/heap demands. Record
+16,384 bytes as the four-page limit and 16,128 as the working target.
+Repeat A only under its own approval. The synchronous deadline miss,
+counter resolution and scheduling between final validation and reply remain
+relevant to that separate assessment.
+
 ## Ordinary development checks
 
 Run these from the repository root with the normal project tools. The EHCI
@@ -294,8 +356,12 @@ evidence-parser inputs. To include the byte-exact emitter check, set
 `EHCI_PUBLIC_SOURCE_TAR` to the retained public d2x GitHub source tarball
 with SHA-256 `1e935d276ce1bdcb3fd72c04592df37dee71e1a76204a60c84d794d2c5c9686d`.
 The check verifies the archive and controller blob, applies the production
-overlay in disposable test directories and compares every selected source
-line as bytes, preserving its line ending. It does not invoke a guest compiler.
+overlay in disposable test directories, checks the pinned controller excerpts
+as bytes and checks the 32-bit controller layout and dispatch headers.
+Native tests run the production qTD builder and completion path against a
+scripted controller, and the private SD loop against injected command failures.
+The PPC guest uses the same private SD retry bodies above its mock card.
+These checks use synthetic buffers. The ordinary tests use the host compiler.
 The historical selector suite accepts its own verified `SELECTOR_SOURCE_TAR`.
 CI never dispatches formal A or B.
 
@@ -365,6 +431,14 @@ licences, isolation, tool versions, limits and evidence paths during
 preparation. [Official release assets](https://github.com/wiidev/d2x-cios/releases/expanded_assets/d2x-v11-beta3) ·
 [Footprint collector](../../scripts/ehci_footprint.py)
 
+The revised B recipe uses r32 `ar rcsD` on both sides. The deterministic
+headers allow a complete byte comparison of the ordinary archive alongside
+its ordered members, loose objects and symbol index. The replacement links
+both private SD objects before that archive. The collector checks which
+object supplied the linked SD retry paths. The ordinary library, stock
+DIPP, common `main.o` and `start.o`, linker script, stack checks and
+occupied-page rule remain part of the matched comparison.
+
 ## Execution and interpretation
 
 Execution needs a fresh explicit owner approval after review of the populated
@@ -401,7 +475,10 @@ map and its input extents. Keep the experiments' verdicts separate.
 
 The new provider, codec, fixture and runners are original GPL-3.0-only
 contributions. The zero-context patch marks modifications and retains
-upstream notices. EHCI and cios-lib files with GPL-2.0-or-later notices
+upstream notices. The EHCI-private SDIO copy retains the upstream three-clause
+BSD notice. [Pinned SD driver](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/cios-lib/sdio.c)
+
+EHCI and cios-lib files with GPL-2.0-or-later notices
 permit the GPLv3 option. Stock DIPP `plugin.c` and `wbfs.c` carry
 GPL-3.0-or-later. TinyEHCI includes code derived from the Linux EHCI driver.
 Pinned source, third-party tools and binaries remain external. The stock

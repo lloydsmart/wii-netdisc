@@ -37,10 +37,14 @@ serving. All 40 non-scheduling trials and 17 of 18 scheduling trials passed.
 A failed its strict deadline under synchronous controller load.
 [Second A attempt and evidence identities](experimental_ehci/second-attempt.md)
 
-**Experimentally verified on PC (3 December 2026, R0-03).** The first
-Experiment B attempt stopped after the stock EHCI link. Read-only replay
-reconciled stock placement. Replacement footprint and the matched verdict
-remain open. [First B attempt and stock page margins](experimental_ehci/first-b-attempt.md)
+**Experimentally verified on PC (3 December 2026, R0-03).** The second
+Experiment B pair linked and converted. The collector stopped at replacement
+stack alignment. Independent review failed placement because the 18,536-byte
+executable occupied a fifth page in both address spaces. The stock executable
+occupied 16,256 bytes in four pages. Both writable LOADs occupied the same
+pages. Revised footprint and peak simultaneous demand await evidence.
+[First B attempt](experimental_ehci/first-b-attempt.md) ·
+[Second B attempt and attributed sizes](experimental_ehci/second-b-attempt.md)
 
 | ID | Question | Required evidence |
 | --- | --- | --- |

@@ -11,9 +11,12 @@ The experimental EHCI provider keeps stock DIPP and serves disc reads over NBD.
 The second PC run completed all 58 Experiment A trials. The corrected server
 handled the missing export and all three modelled launches passed. Experiment A
 failed because synchronous controller work delayed one acknowledgement by
-100 fixture microseconds. Experiment B, the matched EHCI footprint measurement,
-is the next engineering priority. Wii hardware compatibility remains unverified.
-[Second Experiment A results](research/experimental_ehci/second-attempt.md)
+100 fixture microseconds. In the second Experiment B pair, the replacement
+linked within the reservation but occupied a fifth executable page. Its
+18,536-byte span exceeded the four-page limit by 2,152 bytes. The revised
+replacement awaits measurement. Wii hardware compatibility remains unverified.
+[Experiment A results](research/experimental_ehci/second-attempt.md) ·
+[Experiment B placement and stack](research/experimental_ehci/second-b-attempt.md)
 
 The [PC-only TCP experiment](research/tcp_peer/README.md) exercises the test
 peer and a simulated client using synthetic data on loopback.
