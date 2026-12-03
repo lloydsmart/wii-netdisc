@@ -135,7 +135,30 @@ def section_ledger(link_map, section, low, high):
     return ledger
 
 
-def contributions(elf, link_map, loads):
+def verify_string_output(elf, section, link_map, objects):
+    # The stock EHCI .rodata consists of unrelaxed SHF_MERGE | SHF_STRINGS
+    # byte strings and a trailing alignment fill. Verify each mapped slice.
+    require(section.stride == 1)
+    data = extent(elf.data, section.offset, section.size)
+    rows = [r for r in link_map.inputs if r.output == section.name and r.size]
+    require(rows)
+    for row in rows:
+        require(row.path in objects and row.input_size_known and row.size_before_relaxing is None)
+        obj = objects[row.path]
+        matches = [s for s in obj.sections if s.name == row.name and s.size == row.size]
+        require(len(matches) == 1)
+        (source,) = matches
+        require((source.kind, source.flags, source.stride) == (1, section.flags, 1))
+        payload = extent(obj.data, source.offset, source.size)
+        require(
+            payload.endswith(b"\0")
+            and extent(data, row.address - section.address, row.size) == payload
+        )
+    for addr, size in link_map.output_fills[section.name]:
+        require(not any(extent(data, addr - section.address, size)))
+
+
+def contributions(elf, link_map, loads, *, string_inputs=None):
     allocated = [s for s in elf.sections if s.flags & 2 and s.size]
     require([s.name for s in allocated] == [n for names in SECTION_ORDER.values() for n in names])
     ledger = []
@@ -143,7 +166,11 @@ def contributions(elf, link_map, loads):
         cursor = load.virtual
         for section in (s for s in allocated if s.name in names):
             expected_flags = 6 if role != "ram" else 2 if section.name == ".rodata" else 3
-            require(section.flags == expected_flags and section.kind == (8 if section.name == ".bss" else 1))
+            if section.name == ".rodata" and section.flags == 0x32 and string_inputs is not None:
+                verify_string_output(elf, section, link_map, string_inputs)
+            else:
+                require(section.flags == expected_flags)
+            require(section.kind == (8 if section.name == ".bss" else 1))
             require(section.align and section.address == (cursor+section.align-1) & -section.align)
             require(section.kind == 8 or section.offset % section.align == 0)
             if cursor != section.address:

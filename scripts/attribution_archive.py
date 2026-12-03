@@ -222,7 +222,7 @@ def contributing_members(link_map, library, archive):
 
 
 def verify_common_allocations(link_map, roots, selected, libraries, *, loose_owners=None):
-    """Reconcile archive COMMON ownership and the member's allocated extent in RAM."""
+    """Reconcile COMMON declarations and ld allocations with retained or discarded storage."""
     common = {path: {s.name: s for s in obj.symbols if s.section == 0xfff2}
               for path, obj in selected.items()}
     relevant_names = {name for symbols in common.values() for name in symbols}
@@ -241,6 +241,7 @@ def verify_common_allocations(link_map, roots, selected, libraries, *, loose_own
                 if len(members) == 1:
                     require(any(s.section == 0xfff2 and s.name == name for s in Elf(members[0].data).symbols))
             raise Unresolved("missing selection evidence for common allocation owner")
+        require(path in roots)
         matches = [s for s in roots[path].symbols if s.name == name and s.section == 0xfff2]
         require(matches and name not in allocations[path])
         definitions = [s for obj in roots.values() for s in obj.symbols
@@ -258,6 +259,9 @@ def verify_common_allocations(link_map, roots, selected, libraries, *, loose_own
         if name in allocation_owner:
             require(path == allocation_owner[name])
 
+    if loose_owners is not None:
+        require(all(row.path in selected for row in link_map.inputs if row.name == "COMMON"))
+    storage = {}
     for path, symbols in common.items():
         contributions = [r for r in link_map.inputs if r.name == "COMMON" and r.path == path]
         if not symbols:
@@ -267,15 +271,8 @@ def verify_common_allocations(link_map, roots, selected, libraries, *, loose_own
             raise Unresolved("missing member COMMON allocation or contribution")
         require(len(contributions) == 1)
         row, = contributions
-        require(row.output == ".bss" and row.size_before_relaxing is None)
-        if len(link_map.bss) != 1:
-            raise Unresolved("missing unique BSS bounds")
-        lo, hi = link_map.bss[0]
+        require(row.size_before_relaxing is None and row.input_size_known)
         end = row.address + row.size
-        require(lo <= row.address <= end <= hi and row.address % max(s.value for s in symbols.values()) == 0)
-        occupied = [(r.address, r.size) for r in link_map.inputs if r.output == ".bss" and r is not row]
-        require(all(n == 0 or a+n <= row.address or end <= a for a,n in occupied + link_map.bss_fills))
-
         # ld lists allocations in allocation order. Each symbol can introduce
         # only the padding necessary for its ELF alignment inside this member.
         cursor = row.address
@@ -286,9 +283,52 @@ def verify_common_allocations(link_map, roots, selected, libraries, *, loose_own
             cursor += symbol.size
         require(cursor == end)
         observed = [(name, addr) for p, name, addr in link_map.common_locations if p == path]
+        if row.output == "discarded":
+            # ld 2.20.1 reports the synthetic input extent even after GC.
+            # The allocation table still describes its layout from offset zero.
+            require(row.address == 0 and row.size > 0 and not observed)
+            storage.update(dict.fromkeys(symbols))
+            continue
+        require(row.output == ".bss")
+        if len(link_map.bss) != 1:
+            raise Unresolved("missing unique BSS bounds")
+        lo, hi = link_map.bss[0]
+        require(
+            lo <= row.address <= end <= hi
+            and row.address % max(s.value for s in symbols.values()) == 0
+        )
+        occupied = [
+            (r.address, r.size) for r in link_map.inputs if r.output == ".bss" and r is not row
+        ]
+        require(
+            all(
+                n == 0 or a + n <= row.address or end <= a for a, n in occupied + link_map.bss_fills
+            )
+        )
         if loose_owners is not None and path in loose_owners:
             require(dict(observed) == addresses)
         require(len(dict(observed)) == len(observed) and all(addresses.get(n) == a for n,a in observed))
+        storage.update({n: (addr, symbols[n].size) for n, addr in addresses.items()})
+    return storage
+
+
+def verify_linked_common(elf, storage):
+    """Corroborate the map dispositions with the successful, unstripped link."""
+    require(not storage or elf.symtab is not None)
+    for name, placement in storage.items():
+        definitions = [
+            s for s in elf.symbols if s.name == name and s.binding in (1, 2) and s.section
+        ]
+        if placement is None:
+            require(not definitions)
+        else:
+            require(len(definitions) == 1)
+            (symbol,) = definitions
+            require(
+                (symbol.value, symbol.size) == placement
+                and symbol.section < len(elf.sections)
+                and elf.sections[symbol.section].name == ".bss"
+            )
 
 
 def selection_evidence(link_map, objects, libraries):

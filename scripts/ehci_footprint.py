@@ -19,6 +19,7 @@ from .attribution_archive import (
     selection_evidence,
     verify_archive_references,
     verify_common_allocations,
+    verify_linked_common,
 )
 from .attribution_elf import Elf
 from .attribution_map import LinkMap
@@ -324,6 +325,34 @@ def compare_matched_inputs(stock_key, replacement_key, out):
     check(all(agreement.values()), "stock/replacement ordinary archive or common objects differ")
 
 
+def verify_stack(side, top, ram, start, link_map):
+    size = 12288
+    base = top - size
+    # The stock script ends .bss at ALIGN(4). Its .ios_bss input has
+    # sh_addralign 1. Keep the replacement's eight-byte stack check.
+    alignment = 4 if side == "stock" else 8
+    check(
+        top % alignment == 0 and ram.virtual <= base and top == ram.virtual + ram.memsz,
+        "startup stack bounds",
+    )
+    (section,) = [s for s in start.sections if s.name == ".ios_bss"]
+    check(
+        (section.kind, section.flags, section.size) == (8, 2, size)
+        and section.align > 0
+        and base % section.align == 0,
+        "startup stack input",
+    )
+    rows = [r for r in link_map.inputs if r.name == ".ios_bss"]
+    check(
+        len(rows) == 1
+        and rows[0].input_size_known
+        and rows[0].size_before_relaxing is None
+        and (rows[0].path, rows[0].output, rows[0].address, rows[0].size)
+        == ("start.o", ".bss", base, size),
+        "kept startup stack",
+    )
+
+
 def inspect_link(root, env, dist, trace, failed, side, out):
     directory = root / EHCI
     tools = Path(env["DEVKITARM"])
@@ -358,7 +387,7 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     objects = {n: Elf((directory / n).read_bytes()) for n in names}
     key, ordinary_evidence = matched_inputs(archives, loose, objects)
     selected = selection_evidence(bound, objects, archives)
-    verify_common_allocations(
+    common_storage = verify_common_allocations(
         bound, objects | selected, objects | selected, archives, loose_owners=set(objects)
     )
     pairs.verify_placements(map_path, bound, objects | selected, selected, REGIONS, failed)
@@ -395,7 +424,8 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     check(flags >> 24 == 5 and not flags & 0x00800000, "ARM EABI5 big-endian instruction encoding")
     info["original_elf_flags"] = flags
     entry, loads, ranges, note = layout.converted_headers(elf.data, converted.read_bytes(), REGIONS)
-    ledger = layout.contributions(elf, bound, loads)
+    verify_linked_common(elf, common_storage)
+    ledger = layout.contributions(elf, bound, loads, string_inputs=objects | selected)
     stack = struct.unpack(">13I", note)[-1]
     check(
         struct.unpack(">13I", note)
@@ -411,22 +441,8 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     ):
         check(symbols[name].value == addr, "ELF startup symbol")
         layout.mapped_symbol(raw, name, addr)
-    check(
-        entry == REGIONS["exe"][0]
-        and stack % 8 == 0
-        and stack == loads[2].virtual + loads[2].memsz,
-        "entry/stack bounds",
-    )
-    check(
-        any(
-            r.path == "start.o"
-            and r.name == ".ios_bss"
-            and r.output == ".bss"
-            and (r.address, r.size) == (stack - 12288, 12288)
-            for r in bound.inputs
-        ),
-        "kept startup stack",
-    )
+    check(entry == REGIONS["exe"][0], "EHCI entry")
+    verify_stack(side, stack, loads[2], objects["start.o"], bound)
     # Non-inlined anchors complement instruction review. A missing anchor stays inconclusive.
     if side == "stock":
         check(SHARED | REMOVED <= symbols.keys(), "stock path inventory")
