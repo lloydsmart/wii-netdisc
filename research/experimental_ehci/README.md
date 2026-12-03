@@ -214,7 +214,9 @@ exercise the shared C codec, arena allocator, worker notification, caller
 cache handoff, controller DMA address handling, plan and evidence validators,
 and supervisor using synthetic inputs. The table identifies the observations
 required from separately approved experiments. The [first A attempt](first-attempt.md)
-failed on trial 23 after 22 passes. B awaits execution.
+failed on trial 23 after 22 passes. The [second A attempt](second-attempt.md)
+passed 57 of 58 trials. Its late controller-span acknowledgement failed the
+strict deadline. B remains unexecuted and is the next engineering priority.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -240,7 +242,7 @@ separate decisions.
 
 The runner declares 58 trials. The codec trial contains multiple scripted
 transcripts. Each remaining name starts a separate guest. The first attempt
-left 35 cases unexecuted.
+left 35 cases unexecuted. The second completed all 58.
 
 | Cases | Trial names |
 | --- | --- |
