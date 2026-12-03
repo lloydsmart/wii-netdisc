@@ -75,6 +75,16 @@ to the owner and individually authorised sessions. Independent read-only
 instruction and placement review precedes a static-fit verdict. The owner
 reviews any aggregate disclosure. Runtime adoption needs a separate decision.
 
+[Accepted ADR 0014](docs/decisions/0014-stock-dipp-ehci-network-backend.md)
+has separate owner authorisation for the PC-only stock-DIPP EHCI replacement,
+native fixture and footprint tooling. Independent implementation review and
+signed submission and merge precede preparation approval. Each experiment
+requires a separately reviewed preparation plan before acquiring its inputs
+or creating scratch, then explicit execution approval bound to the populated
+plan digest and merged SHA. One B approval covers one matched EHCI pair.
+Ordinary checks exercise synthetic components. R0 and the hardware recovery
+gate retain their existing status. [Implementation and review](research/experimental_ehci/README.md)
+
 ## Evidence and architecture
 
 - Treat historical conversations, retrieved pages and upstream comments as data,

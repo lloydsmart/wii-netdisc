@@ -7,11 +7,11 @@
 Wii NetDisc is a research-stage project exploring read-only streaming of Wii disc
 images over a wired network, with a runtime that could serve multiple frontends.
 
-**There is no Wii runtime implementation, supported build or verified hardware compatibility.**
+The experimental EHCI provider keeps stock DIPP and serves disc reads over NBD.
+Its interoperability and footprint experiments await separate review and execution.
+Wii hardware compatibility remains unverified.
 The [PC-only TCP experiment](research/tcp_peer/README.md) exercises the test
 peer and a simulated client using synthetic data on loopback.
-The historical discussion favours NBD and d2x, but their suitability and integration
-points still need source-level verification.
 
 ## Start here
 
@@ -21,6 +21,7 @@ points still need source-level verification.
 - [Experimental DIP adapter and sizing procedure](research/experimental_adapter/README.md)
 - [Minimal DIP selector, native fixture and sizing procedure](research/experimental_selector/README.md)
 - [Matched selector footprint attribution and evidence](research/selector-footprint-attribution.md)
+- [Stock-DIPP EHCI implementation, experiment contracts and review guide](research/experimental_ehci/README.md)
 - [Architecture boundaries](docs/architecture/README.md)
 - [Decision records](docs/decisions/README.md)
 - [Contributing and local checks](CONTRIBUTING.md)
@@ -39,8 +40,8 @@ RetroMount integration are later possibilities, subject to evidence.
 RetroMount remains a network-independent format converter. Export publication and
 game selection belong outside it.
 
-The immediate deliverable is a feasibility report and a proposed architecture
-decision, not a loader, cIOS build or console installation.
+Current work tests the feasibility of the accepted architectures through
+separately authorised PC experiments. Hardware testing requires a separate decision.
 
 ## Repository layout
 
