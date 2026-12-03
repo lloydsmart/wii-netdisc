@@ -30,6 +30,11 @@ gate remains closed. [Replacement investigation](stock-dipp-ehci-replacement.md)
 
 ## Milestone R0: Source-level feasibility
 
+**Experimentally verified on PC (3 December 2026, R0-04).** Stock DIPP read
+the named read-only export through the EHCI provider, including across 4 GiB.
+The first A attempt failed on absent-export. All 18 scheduling cases remain
+unmeasured. [First attempt and evidence identities](experimental_ehci/first-attempt.md)
+
 | ID | Question | Required evidence |
 | --- | --- | --- |
 | R0-01 | Where can disc reads use an alternative backing store? | Pinned d2x revision; traced call path, offsets, alignment and errors |
