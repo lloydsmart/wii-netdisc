@@ -2,6 +2,7 @@
 /* Only the native public-source regression includes this fixture. IOS cache,
  * message ownership and the two real shared mappings are in ownership.c. */
 #include <endian.h>
+#include <errno.h>
 #include "module.h"
 
 typedef uint8_t u8;
@@ -75,7 +76,9 @@ static void probe_dma(enum nd_dma_path path, int receive, void *address, int exp
     }
     v[n - 1] = (ioctlv){address, bytes};
     unsigned before = transfers;
-    int accepted = path == ND_SD_DMA ? nd_valid_sd(m) : valid_usb(m);
+    nd_ioctlv call;
+    nd_decode_ioctlv(&call, m);
+    int accepted = path == ND_SD_DMA ? nd_valid_sd(&call) : valid_usb(&call);
     if (accepted && path == ND_USB_BULK_DMA) {
         s32 result = ehci_bulk_message(NULL, *(u8 *)v[0].data, *(u16 *)v[1].data, v[2].data);
         assert(result == (s32)bytes);
@@ -98,7 +101,7 @@ static void check_dma(void)
         assert(ehci_bulk_message(NULL, receive ? 0x81 : 1, 0, NULL) == 0);
         assert(!descriptor.hw_buf[0] && !descriptor.hw_buf_hi[0] && !descriptor.length);
         for (enum nd_dma_path path = ND_SD_DMA; path <= ND_USB_CONTROL_DMA; ++path) {
-            assert(nd_ios_caller_span(alias + BUFFER, 512));
+            assert(available(alias + BUFFER, 512));
             probe_dma(path, receive, alias + BUFFER, 0);
             probe_dma(path, receive, cpu + BUFFER, 1);
         }

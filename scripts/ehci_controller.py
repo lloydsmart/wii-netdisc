@@ -17,7 +17,7 @@ def excerpts(data, name, digest, ranges):
 
 
 def emit_controller(stock: Path, replacement: Path, output: Path):
-    """Write a guest include from verified sources in the two prepared trees."""
+    """Write guest includes from verified controller and card sources in the two trees."""
     sources = (
         (
             replacement,
@@ -28,7 +28,7 @@ def emit_controller(stock: Path, replacement: Path, output: Path):
         (
             replacement,
             "tinyehci/ehci.c",
-            "61428768b2c316caaf0c40833ce6b87197d3ef5f6f364b63647a2dc3bdc3d19c",
+            "4d76828d1c7e18b8378d9e70f8982e7db02960a3eaa0328ac65ea0118e6603c3",
             ((260, 291),),
         ),
         # Acquisition, reset, descriptor retries, first discovery, companion
@@ -58,3 +58,17 @@ def emit_controller(stock: Path, replacement: Path, output: Path):
         parts.extend(excerpts(path.read_bytes(), name, digest, ranges))
     with (output / "controller_stock.inc").open("xb") as stream:
         stream.writelines(parts)
+
+    # Keep the public SD entry points and the complete private retry loop.
+    # Both fixtures mock the card below select, transfer and deselect.
+    name = "sdio_local.c"
+    data = (replacement / "source/ehci-module" / name).read_bytes()
+    with (output / "sd_retries.inc").open("xb") as stream:
+        stream.writelines(
+            excerpts(
+                data,
+                name,
+                "5650fe1c8fe858975928ddac036c5f03c4661a8f4fa3c8ffbc3ca58bd4d3327a",
+                ((42, 42), (72, 72), (76, 76), (95, 95), (97, 97), (622, 654)),
+            )
+        )

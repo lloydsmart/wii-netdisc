@@ -22,20 +22,24 @@ struct nd_profile {
     uint8_t name[128], header[32], sample[32];
 };
 
+/* The member's native layout is the pinned ABI. Its containing IPC can
+ * start on any byte. Copy it into aligned dispatch storage before use. */
+typedef __typeof__(((ipcmessage *)0)->ioctlv) nd_ioctlv;
+
+static inline void nd_decode_ioctlv(nd_ioctlv *call, const ipcmessage *message)
+{
+    *call = message->ioctlv;
+}
+
 int nd_ios_init(int dispatch_queue);
 int nd_ios_open(void);
-int nd_ios_open_path(ipcmessage *message);
+int nd_ios_open_path(const char *path);
 void nd_ios_ignore_hook(void);
 int nd_ios_close(int fd);
-int nd_ios_dispatch(ipcmessage *message, int *result, int *ack);
+int nd_ios_dispatch(ipcmessage *message, uint32_t fd, const nd_ioctlv *call);
 int nd_ios_ack(ipcmessage *message, int result);
 void nd_ios_tick(void);
 int nd_ios_message(void *message);
-int nd_ios_caller_span(const void *data, uint32_t length);
-
-int nd_ios_overlap(const void *a, uint32_t a_len, const void *b, uint32_t b_len);
-int nd_ios_claim(const void *p, uint32_t n);
-void nd_ios_cache(void *p, uint32_t n, int release);
 #ifdef ND_EHCI_FIXTURE
 int nd_fixture_backing(uintptr_t first, uint32_t bytes, uintptr_t *backing);
 #endif

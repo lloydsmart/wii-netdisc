@@ -154,6 +154,8 @@ def recipe(toolchain, names):
             opts = ["-D_LANGUAGE_ASSEMBLY", "-c", "-x", "assembler-with-cpp"]
         elif name == "sdhc_local.o":
             opts = ["-DND_EHCI_SD_ONLY", "-c"]
+        elif name == "sdio_local.o":
+            opts = ["-ffreestanding", "-fno-builtin", "-c"]
         else:
             opts = (
                 ["-std=gnu99"] if name in ("nd_arena.o", "nd_ios.o", "nd_net.o", "nbd.o") else []
@@ -164,7 +166,7 @@ def recipe(toolchain, names):
 
 def trace_inputs(root, tools, trace, names, failed):
     lines = trace.splitlines()
-    lib_start = "$ make --trace -C source/cios-lib"
+    lib_start = "$ make --trace -C source/cios-lib ARFLAGS=rcsD"
     module_start = "$ make --trace -C source/ehci-module STRIP=../../stripios"
     check(lines.count(lib_start) == lines.count(module_start) == 1, "build trace scopes")
     first, second = lines.index(lib_start), lines.index(module_start)
@@ -177,7 +179,9 @@ def trace_inputs(root, tools, trace, names, failed):
     prefix = str(tools / "bin") + "/"
     lib_rows = [shlex.split(line) for line in lib_body if line.startswith(prefix)]
     ehci_rows = [shlex.split(line) for line in ehci_body if line.startswith(prefix)]
-    check(lib_rows == repro.lib_recipe(tools), "cios-lib compile/archive order and flags")
+    ordinary_recipe = repro.lib_recipe(tools)
+    ordinary_recipe[-1][1] = "rcsD"
+    check(lib_rows == ordinary_recipe, "cios-lib compile/archive order and flags")
     check(ehci_rows[:-1] == recipe(tools, names), "EHCI compile order and flags")
     converter = "../../stripios ehci-module.elf.orig ehci-module.elf"
     check(ehci_body.count(converter) == int(not failed), "single expected converter invocation")
@@ -289,13 +293,14 @@ def resources(elf, image, stack):
     }
 
 
-def matched_inputs(archives, loose, objects):
+def matched_inputs(ordinary_bytes, loose, objects):
     # equivalent_key checks loose-object equality, member order and symbol
     # index integrity per build. Retain the exact key for the pair comparison.
-    ordinary = archives[repro.LIB].equivalent_key(repro.LIB_ORDER, loose)
+    ordinary = Archive(ordinary_bytes).equivalent_key(repro.LIB_ORDER, loose)
     common = {name: objects[name].data for name in ("main.o", "start.o")}
     members, index = ordinary
     evidence = {
+        "ordinary_archive_sha256": hashlib.sha256(ordinary_bytes).hexdigest(),
         "ordered_ordinary_members": [
             [name, len(data), hashlib.sha256(data).hexdigest()] for name, data in members
         ],
@@ -305,18 +310,19 @@ def matched_inputs(archives, loose, objects):
         },
     }
     if "sdhc_local.o" in objects:
-        private_sd = objects["sdhc_local.o"].data
-        check(
-            private_sd != loose["sdhc_server.o"].data, "EHCI-private SD object equals ordinary SD"
-        )
-        evidence["ehci_private_sd"] = hashlib.sha256(private_sd).hexdigest()
-    return (ordinary, common), evidence
+        evidence["ehci_private_sd"] = {}
+        for private, shared in (("sdhc_local.o", "sdhc_server.o"), ("sdio_local.o", "sdio.o")):
+            data = objects[private].data
+            check(data != loose[shared].data, "EHCI-private SD object equals ordinary SD")
+            evidence["ehci_private_sd"][private] = hashlib.sha256(data).hexdigest()
+    return (ordinary_bytes, ordinary, common), evidence
 
 
 def compare_matched_inputs(stock_key, replacement_key, out):
-    (stock_members, stock_index), stock_objects = stock_key
-    (new_members, new_index), new_objects = replacement_key
+    stock_archive, (stock_members, stock_index), stock_objects = stock_key
+    new_archive, (new_members, new_index), new_objects = replacement_key
     agreement = {
+        "ordinary_archive_bytes": stock_archive == new_archive,
         "ordinary_archive_member_order_and_bytes": stock_members == new_members,
         "ordinary_archive_symbol_index": stock_index == new_index,
         "common_ehci_object_bytes": stock_objects == new_objects,
@@ -362,7 +368,7 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     expected = common + (
         ["wbfs.o"]
         if side == "stock"
-        else ["sdhc_local.o", "nd_arena.o", "nd_ios.o", "nd_net.o", "nbd.o"]
+        else ["sdhc_local.o", "sdio_local.o", "nd_arena.o", "nd_ios.o", "nd_net.o", "nbd.o"]
     )
     check(names == expected, "production object inventory")
     inspection_tools = {}
@@ -385,8 +391,13 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     archives = {name: Archive(path.read_bytes()) for name, path in libs.items()}
     loose = {n: Elf((root / stock.LIB.parent / n).read_bytes()) for n in repro.LIB_ORDER}
     objects = {n: Elf((directory / n).read_bytes()) for n in names}
-    key, ordinary_evidence = matched_inputs(archives, loose, objects)
+    key, ordinary_evidence = matched_inputs(libs[repro.LIB].read_bytes(), loose, objects)
     selected = selection_evidence(bound, objects, archives)
+    if side == "replacement":
+        check(
+            not any(f"{repro.LIB}({n})" in selected for n in ("sdhc_server.o", "sdio.o")),
+            "replacement selected the ordinary SD implementation",
+        )
     common_storage = verify_common_allocations(
         bound, objects | selected, objects | selected, archives, loose_owners=set(objects)
     )
@@ -447,6 +458,22 @@ def inspect_link(root, env, dist, trace, failed, side, out):
     if side == "stock":
         check(SHARED | REMOVED <= symbols.keys(), "stock path inventory")
     else:
+        controller = symbols["_ehci"]
+        check(
+            controller.size == 256 and controller.value % 8 == 0,
+            "replacement controller state layout",
+        )
+        for function in ("sdio_ReadSectors", "sdio_WriteSectors"):
+            check(
+                any(
+                    r.path == "sdio_local.o"
+                    and r.name == ".text." + function
+                    and r.output == ".text"
+                    and r.size
+                    for r in bound.inputs
+                ),
+                "replacement SD retry path",
+            )
         info["live_resources"] = resources(elf, stock.digest(converted), stack)
         check(
             not REMOVED.intersection(symbols) and RETAINED <= symbols.keys(),
@@ -542,7 +569,14 @@ def run(plan, inputs, out):
                     stock.digest(root / "stripios") == plan["converter_sha256"],
                     "converter identity",
                 )
-                stock.command(["make", "--trace", "-C", "source/cios-lib"], log, cwd=root, env=env)
+                # r32 ar records wall-clock timestamps with the upstream default.
+                # Its D modifier makes whole-archive equality reproducible.
+                stock.command(
+                    ["make", "--trace", "-C", "source/cios-lib", "ARFLAGS=rcsD"],
+                    log,
+                    cwd=root,
+                    env=env,
+                )
                 try:
                     status["stage"] = f"{side} EHCI build"
                     stock.command(

@@ -80,6 +80,12 @@ static uint32_t ceil_us(uint32_t count)
 /* Accept only the original Wii RAM banks, in physical form or the bit-31
  * spelling used by d2x VirtToPhys/PhysToVirt. Other IOS mappings and the PPC
  * uncached segments do not establish a shared identity for this contract. */
+static int physical_ram(uintptr_t address, u32 bytes)
+{
+    return (address >= 32 && address < 0x01800000 && bytes <= 0x01800000 - address) ||
+           (address >= 0x10000000 && address < 0x14000000 && bytes <= 0x14000000 - address);
+}
+
 static int cache_lines(const void *p, uint32_t n, struct lines *out)
 {
     uintptr_t address = (uintptr_t)p;
@@ -91,7 +97,7 @@ static int cache_lines(const void *p, uint32_t n, struct lines *out)
         return 0;
     out->bytes = (uint32_t)(end - first);
     uintptr_t phys = first & ~(uintptr_t)UINT32_C(0x80000000);
-    if (nd_physical_ram(phys, out->bytes)) {
+    if (physical_ram(phys, out->bytes)) {
         out->first = phys;
         return 1;
     }
@@ -108,26 +114,21 @@ static int intersects(struct lines a, struct lines b)
     return a.first <= b.first ? b.first - a.first < a.bytes : a.first - b.first < b.bytes;
 }
 
-int nd_ios_overlap(const void *a, uint32_t an, const void *b, uint32_t bn)
+static int owned(const struct lines *spans, unsigned count, struct lines span)
 {
-    struct lines x, y;
-    return an && bn && (!cache_lines(a, an, &x) || !cache_lines(b, bn, &y) || intersects(x, y));
-}
-
-static int loan_owns(const struct loan *loan, struct lines span)
-{
-    for (unsigned i = 0; i < loan->count; ++i)
-        if (intersects(loan->spans[i], span))
+    for (unsigned i = 0; i < count; ++i)
+        if (intersects(spans[i], span))
             return 1;
     return 0;
 }
 
 static int retained(struct lines span)
 {
-    if (loan_owns(&provider.pending, span))
+    if (owned(provider.pending.spans, provider.pending.count, span))
         return 1;
     for (unsigned i = 0; i < IMMEDIATE_SLOTS; ++i)
-        if (&provider.immediate[i] != provider.current && loan_owns(&provider.immediate[i], span))
+        if (&provider.immediate[i] != provider.current &&
+            owned(provider.immediate[i].spans, provider.immediate[i].count, span))
             return 1;
     return 0;
 }
@@ -215,65 +216,133 @@ int nd_ios_close(int fd)
     return 1;
 }
 
+#ifdef ND_EHCI_FIXTURE
 static int object_owns(struct lines span, const void *object, uint32_t size)
 {
     struct lines other;
     return cache_lines(object, size, &other) && intersects(span, other);
 }
+#endif
 
-int nd_ios_caller_span(const void *p, uint32_t n)
+static int caller_lines(const void *p, uint32_t n, struct lines *span)
 {
-    if (!n)
-        return 1;
-    struct lines span;
-    if (!cache_lines(p, n, &span) || retained(span))
+    if (!cache_lines(p, n, span) || retained(*span) ||
+        intersects(*span, (struct lines){0x13780000, 0x29000}))
         return 0;
-    /* Check the complete linked module and independently located fixture
-     * backing, including its DMA prefix, at canonical cache-line granularity. */
-    return !intersects(span, (struct lines){0x13780000, 0x29000}) &&
-           !object_owns(span, &provider, sizeof(provider)) &&
-           !object_owns(span, &work, sizeof(work)) && !object_owns(span, &done, sizeof(done)) &&
-           !object_owns(span, &client, sizeof(client)) &&
-           !object_owns(span, &saved_profile, sizeof(saved_profile)) &&
-           !object_owns(span, (void *)((uintptr_t)nd_ehci_window() - ND_DMA_PREFIX),
-                        ND_ARENA_BYTES);
-}
-
-int nd_ios_claim(const void *p, uint32_t n)
-{
-    struct loan *slot = provider.current;
-    if (!n)
-        return 1;
-    if (!slot || slot->count >= MAX_SPANS || !nd_ios_caller_span(p, n) ||
-        !cache_lines(p, n, &slot->spans[slot->count]))
+#ifdef ND_EHCI_FIXTURE
+    /* In the target link these objects all live inside the reservation
+     * above. Linux relocates their backing outside the target interval. */
+    if (object_owns(*span, &provider, sizeof(provider)) ||
+        object_owns(*span, &work, sizeof(work)) || object_owns(*span, &done, sizeof(done)) ||
+        object_owns(*span, &client, sizeof(client)) ||
+        object_owns(*span, &saved_profile, sizeof(saved_profile)) ||
+        object_owns(*span, (void *)((uintptr_t)nd_ehci_window() - ND_DMA_PREFIX), ND_ARENA_BYTES))
         return 0;
-    ++slot->count;
+#endif
     return 1;
 }
 
-void nd_ios_cache(void *p, uint32_t n, int release)
+/* The first two entries belong to the IPC and the vector table. Inputs may
+ * share lines with earlier inputs. Each output excludes all preceding lines.
+ * Empty operands consume no loan entry. */
+static int claim(const void *p, u32 n, unsigned metadata, int output)
 {
+    struct loan *slot = provider.current;
     struct lines span;
-    if (!cache_lines(p, n, &span))
-        return;
-    void *first = (void *)((uintptr_t)p & ~(uintptr_t)31);
-    if (release)
-        os_sync_after_write(first, span.bytes);
-    else
-        os_sync_before_read(first, span.bytes);
+    if (!n)
+        return 1;
+    if (!slot || slot->count < metadata)
+        return 0;
+    unsigned prior = slot->count;
+    if (prior >= MAX_SPANS || !caller_lines(p, n, &span) || owned(slot->spans, metadata, span))
+        return 0;
+    /* Once the operand itself is admitted, retain its entire extent even if
+     * output disjointness fails and the ensuing negative reply is ambiguous. */
+    slot->spans[slot->count++] = span;
+    return !output || !owned(slot->spans + metadata, prior - metadata, span);
 }
 
-static int vectors(ipcmessage *m, uint32_t ins, uint32_t outs)
+/* Only admitted operands or a prefix of the retained destination reach here.
+ * caller_lines already checked bank, addition, line rounding and signed size.
+ * Cache maintenance needs the submitted CPU alias, independently of ownership. */
+static void cache_owned(void *p, u32 n, int release)
 {
-    return m->ioctlv.num_in == ins && m->ioctlv.num_io == outs &&
-           (!(ins + outs) || nd_list(m, ins + outs));
+    if (!n)
+        return;
+    uintptr_t address = (uintptr_t)p;
+    void *first = (void *)(address & ~(uintptr_t)31);
+    u32 bytes = ((address & 31) + n + 31) & ~31u;
+    if (release)
+        os_sync_after_write(first, bytes);
+    else
+        os_sync_before_read(first, bytes);
+}
+
+int nd_list(const nd_ioctlv *call, u32 inputs, u32 outputs)
+{
+    if (call->num_in != inputs || call->num_io != outputs)
+        return 0;
+    /* All expected shapes are fixed by dispatch (at most seven operands). */
+    unsigned count = inputs + outputs;
+    if (!count)
+        return 1;
+    ioctlv *v = call->vector;
+    u32 bytes = count * sizeof(*v);
+    if (((uintptr_t)v & 3) || !claim(v, bytes, 1, 0))
+        return 0;
+    cache_owned(v, bytes, 0);
+    for (unsigned i = 0; i < count; ++i)
+        if (!claim(v[i].data, v[i].len, 2, i >= inputs))
+            return 0;
+    return 1;
+}
+
+int nd_transfer_list(const nd_ioctlv *call, u32 count, int allow_all_input)
+{
+    u32 outputs = call->num_io;
+    return outputs <= 1 && (outputs || allow_all_input) && nd_list(call, count - outputs, outputs);
+}
+
+int nd_args(const ioctlv *v, unsigned count, u32 width)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        if (v[i].len != width || ((uintptr_t)v[i].data & (width - 1)))
+            return 0;
+        cache_owned(v[i].data, width, 0);
+    }
+    return 1;
+}
+
+int nd_dma_payload(ioctlv slot, u32 bytes, enum nd_dma_path path)
+{
+    uintptr_t address = (uintptr_t)slot.data;
+    if (slot.len < bytes)
+        return 0;
+    if (!address)
+        return !bytes;
+    /* Ownership accepts the bit-31 spelling. The controllers take physical
+     * addresses. Only control can bounce a start above its direct limit. */
+    if (!physical_ram(address, bytes))
+        return 0;
+    if (path == ND_SD_DMA)
+        return 1;
+    const uintptr_t last = 0x13880000;
+    if (address > last)
+        return path == ND_USB_CONTROL_DMA;
+    return !bytes || bytes - 1 <= last - address;
+}
+
+void nd_cache_vectors(ioctlv *v, unsigned first, unsigned end, int release)
+{
+    for (; first < end; ++first)
+        cache_owned(v[first].data, v[first].len, release);
 }
 
 static int scalar(ioctlv v, void *target, uint32_t size)
 {
     if (v.len != size)
         return 0;
-    nd_ios_cache(v.data, size, 0);
+    cache_owned(v.data, size, 0);
     memcpy(target, v.data, size);
     return 1;
 }
@@ -401,7 +470,8 @@ int nd_ios_message(void *message)
     provider.current = NULL;
     if (provider.halted)
         return 1;
-    if (!nd_ios_caller_span(message, sizeof(ipcmessage)))
+    struct lines span;
+    if (!caller_lines(message, sizeof(ipcmessage), &span))
         return 1;
     for (unsigned i = 0; i < IMMEDIATE_SLOTS; ++i) {
         struct loan *slot = &provider.immediate[i];
@@ -411,11 +481,9 @@ int nd_ios_message(void *message)
             /* Stock EHCI consumes the kernel's ARM-produced IPC directly
              * after dequeue. A cache invalidate could discard live kernel
              * stores. The full lines are still reserved against other loans. */
-            if (nd_ios_claim(message, sizeof(ipcmessage)))
-                return 0;
-            clear_loan(slot);
-            provider.current = NULL;
-            return 1;
+            slot->spans[0] = span;
+            slot->count = 1;
+            return 0;
         }
     }
     /* No identity/extent record can be reserved for another reply. The
@@ -436,18 +504,18 @@ void nd_ios_ignore_hook(void)
     }
 }
 
-int nd_ios_open_path(ipcmessage *m)
+int nd_ios_open_path(const char *path)
 {
     /* Limit this service to 63 path bytes plus NUL. Claim each
      * complete line before reading any byte from it, including the NUL. */
-    uintptr_t start = (uintptr_t)m->open.device;
+    uintptr_t start = (uintptr_t)path;
     unsigned used = 0;
     while (used < 64 && used <= UINTPTR_MAX - start) {
         char *p = (char *)(start + used);
         unsigned n = 32 - ((uintptr_t)p & 31);
         if (n > 64 - used)
             n = 64 - used;
-        if (nd_ios_overlap(p, n, m, sizeof(*m)) || !nd_ios_claim(p, n))
+        if (!claim(p, n, 1, 0))
             return 0;
         /* OpenFD also supplies its own kernel copy of the path. The same
          * intra-ARM queue handoff applies as for the IPC envelope. */
@@ -490,7 +558,7 @@ static int publish(void)
     /* The producer relinquishes complete lines, including any dirty boundary
      * neighbours, before submission. Acquire current RAM before a partial
      * store. Writing back an old reader cache here could destroy that handoff. */
-    nd_ios_cache(out, provider.length, 0);
+    cache_owned(out, provider.length, 0);
     while (wrote < provider.length && !expired()) {
         uint32_t part = provider.length - wrote;
         if (part > NBD_EDGE)
@@ -501,13 +569,13 @@ static int publish(void)
         wrote += part;
     }
     if (wrote == provider.length) {
-        nd_ios_cache(out, wrote, 1);
+        cache_owned(out, wrote, 1);
         if (!finish_deadline())
             return 0;
     }
     if (wrote) {
         memcpy(out, window, wrote);
-        nd_ios_cache(out, wrote, 1);
+        cache_owned(out, wrote, 1);
     }
     return -1;
 }
@@ -563,10 +631,9 @@ static int arm_deadline(int timer, uint32_t start, uint32_t budget, uint32_t dur
     return os_restart_timer(timer, duration_us - charged, 0);
 }
 
-static int submit(ipcmessage *m, uint32_t start, void *out, uint32_t len, uint64_t offset)
+static int submit(u32 fd, u32 cmd, uint32_t start, void *out, uint32_t len, uint64_t offset)
 {
-    uint32_t us = m->ioctlv.command == ND_PREPARE ? saved_profile.value.prepare_us
-                                                  : saved_profile.value.read_us;
+    uint32_t us = cmd == ND_PREPARE ? saved_profile.value.prepare_us : saved_profile.value.read_us;
     uint32_t budget = tick_budget(us);
     if (provider.sequence == UINT32_MAX || arm_deadline(dispatch_timer, start, budget, us) ||
         arm_deadline(worker_timer, start, budget, us) ||
@@ -575,15 +642,15 @@ static int submit(ipcmessage *m, uint32_t start, void *out, uint32_t len, uint64
         return -1;
     }
     work.sequence = ++provider.sequence;
-    work.root = m->fd;
-    work.command = m->ioctlv.command;
+    work.root = fd;
+    work.command = cmd;
     work.start = start;
     work.budget = budget;
     work.offset = offset;
     work.length = len;
     provider.start = start;
     provider.budget = budget;
-    provider.owner = m->fd;
+    provider.owner = fd;
     provider.length = len;
     provider.destination = out;
     provider.pending = *provider.current;
@@ -598,26 +665,26 @@ static int submit(ipcmessage *m, uint32_t start, void *out, uint32_t len, uint64
     return 1;
 }
 
-static int request(ipcmessage *m, uint32_t start)
+static int request(u32 fd, const nd_ioctlv *call, uint32_t start)
 {
-    ioctlv *v = m->ioctlv.vector;
+    ioctlv *v = call->vector;
     uint32_t word, len;
     uint8_t id[6];
-    if (root_slot((int)m->fd) < 0)
+    if (root_slot((int)fd) < 0)
         return -1;
-    switch (m->ioctlv.command) {
+    switch (call->command) {
     case ND_STATUS:
-        if (m->fd != provider.control || !vectors(m, 0, 1) || v[0].len != 4)
+        if (fd != provider.control || !nd_list(call, 0, 1) || v[0].len != 4)
             return -1;
         word = provider.state;
-        nd_ios_cache(v[0].data, 4, 0);
+        cache_owned(v[0].data, 4, 0);
         memcpy(v[0].data, &word, 4);
-        nd_ios_cache(v[0].data, 4, 1);
+        cache_owned(v[0].data, 4, 1);
         return 0;
     case ND_PREPARE:
-        if (provider.state != ND_IDLE || !vectors(m, 1, 0))
+        if (provider.state != ND_IDLE || !nd_list(call, 1, 0))
             return -1;
-        provider.control = m->fd;
+        provider.control = fd;
         provider.state = ND_PREPARING;
         if (!scalar(v[0], &saved_profile.value, sizeof(saved_profile.value)) ||
             !valid_plan(&saved_profile.value)) {
@@ -625,25 +692,25 @@ static int request(ipcmessage *m, uint32_t start)
             return -1;
         }
         os_sync_after_write(&saved_profile, sizeof(saved_profile));
-        return submit(m, start, NULL, 0, 0);
+        return submit(fd, call->command, start, NULL, 0, 0);
     case ND_ARM:
-        if (m->fd != provider.control || provider.state != ND_READY || !vectors(m, 0, 0))
+        if (fd != provider.control || provider.state != ND_READY || !nd_list(call, 0, 0))
             return -1;
         provider.state = ND_ARMED;
         return 0;
     case ND_WFS_OPEN:
-        if (provider.state != ND_ARMED || m->fd != provider.candidate || !vectors(m, 1, 0))
+        if (provider.state != ND_ARMED || fd != provider.candidate || !nd_list(call, 1, 0))
             return -1;
         if (!scalar(v[0], id, sizeof(id)) || memcmp(id, saved_profile.value.header, sizeof(id))) {
             fail();
             return -1;
         }
         provider.state = ND_BOUND;
-        provider.bound = m->fd;
+        provider.bound = fd;
         return 0;
     case ND_WFS_READ:
-        if (provider.state != ND_BOUND || m->fd != provider.bound || provider.active ||
-            !vectors(m, 2, 1) || !scalar(v[0], &word, 4) || !scalar(v[1], &len, 4) ||
+        if (provider.state != ND_BOUND || fd != provider.bound || provider.active ||
+            !nd_list(call, 2, 1) || !scalar(v[0], &word, 4) || !scalar(v[1], &len, 4) ||
             v[2].len != len || len > NBD_WINDOW)
             return -1;
         uint64_t offset = (uint64_t)word * 4;
@@ -651,27 +718,19 @@ static int request(ipcmessage *m, uint32_t start)
             return -1;
         if (!len)
             return 0;
-        return submit(m, start, v[2].data, len, offset);
+        return submit(fd, call->command, start, v[2].data, len, offset);
     default:
         return -1;
     }
 }
 
-int nd_ios_dispatch(ipcmessage *m, int *result, int *ack)
+int nd_ios_dispatch(ipcmessage *m, uint32_t fd, const nd_ioctlv *call)
 {
-    if (m->command != IOS_IOCTLV)
-        return 0;
-    uint32_t command = m->ioctlv.command;
-    if (command != ND_PREPARE && command != ND_ARM && command != ND_STATUS &&
-        command != ND_WFS_OPEN && command != ND_WFS_READ)
-        return 0;
-    *ack = 0;
-    *result = -1;
     if (!provider.current || provider.current->message != m)
-        return 1;
-    int state = request(m, ticks());
-    *result = state < 0 ? -1 : 0;
+        return -1;
+    int state = request(fd, call, ticks());
+    int result = state < 0 ? -1 : 0;
     if (state <= 0)
-        nd_ios_ack(m, *result);
-    return 1;
+        nd_ios_ack(m, result);
+    return result;
 }

@@ -32,6 +32,11 @@ struct nbd_client {
     enum { NBD_NEW, NBD_TRANSMISSION, NBD_DEAD } state;
 };
 
+/* Before each transport call and on every accepted fragment, sample the same
+ * worker clock. A failed count can never be used for a copy or cache operation. */
+int nbd_before(const struct nbd_client *c, uint64_t deadline);
+int32_t nbd_checked_count(const struct nbd_client *c, uint32_t offered, int32_t count,
+                          uint64_t deadline);
 int nbd_valid_name(const uint8_t *name, uint32_t name_len);
 int nbd_negotiate(struct nbd_client *c, const uint8_t *name, uint32_t name_len,
                   uint64_t expected_size, uint64_t deadline);
