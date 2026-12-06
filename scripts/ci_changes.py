@@ -166,6 +166,7 @@ def classify(name, shell=False):
             "scripts/ehci_experiment.py",
             "scripts/ehci_footprint.py",
             "scripts/ehci_native.py",
+            "scripts/ehci_poll_check.py",
             "tests/test_native_dip.py",
             "tests/test_selector_dip.py",
             "tests/test_adapter_dip.py",

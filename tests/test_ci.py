@@ -49,6 +49,8 @@ class Classification(unittest.TestCase):
             ("scripts/ehci_native.py", "c python", "dip", "c-cpp python"),
             ("scripts/ehci_footprint.py", "c python", "dip", "c-cpp python"),
             ("scripts/ehci_controller.py", "c python", "dip", "c-cpp python"),
+            ("scripts/ehci_poll_check.py", "c python", "dip", "c-cpp python"),
+            ("tests/test_ehci_poll_dip.py", "c python", "dip", "c-cpp python"),
             ("scripts/ehci_experiment.py", "c python", "dip", "c-cpp python"),
             ("tests/test_ehci_dip.py", "c python", "dip", "c-cpp python"),
             ("tests/test_ehci_inputs_dip.py", "c python", "dip", "c-cpp python"),

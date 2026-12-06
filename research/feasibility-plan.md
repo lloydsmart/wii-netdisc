@@ -51,11 +51,21 @@ collected a matched pair. Independent review passed placement at 15,992
 executable and 96,640 writable bytes with zero added physical or virtual
 LOAD pages. The 12,288-byte startup stack is eight-byte aligned. The
 module-frame bounds are 408 bytes on the dispatcher and 368 on the worker.
-Overall B remains inconclusive. Review identified a USB retirement defect
-and unresolved IOS resource costs. The subsequent PC correction requires
-its own review and measurement. A's strict deadline remains open.
+Overall B-003 was inconclusive. Review identified a USB retirement defect
+and unresolved IOS resource costs.
 [B-003 review and measurement identities](experimental_ehci/third-b-attempt.md) ·
 [Retirement mechanism and fixture](experimental_ehci/README.md#usb-transfer-retirement)
+
+**Experimentally verified on PC (B-004, R0-03/06).** Both EHCI links and
+conversions succeeded. The collector correctly rejected the replacement's
+fifth executable page. Its 16,488-byte executable exceeded B-003 by 496 bytes
+and the stock four-page ceiling by 104. Writable occupancy stayed at 96,640
+bytes. Independent review bounded the module frames at 416 dispatcher and
+368 worker bytes and found that `async_status` sampled USBSTS only once.
+The B-004 approval is consumed. One compile-only revision restored fresh
+polling. Replaying the map with its object sections projects 16,360 executable
+bytes. Placement needs a new matched pair. External IOS resource costs and A's synchronous acknowledgement deadline
+remain open. [B-004 review and measurement identities](experimental_ehci/fourth-b-attempt.md)
 
 | ID | Question | Required evidence |
 | --- | --- | --- |

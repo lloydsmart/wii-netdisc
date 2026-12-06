@@ -28,8 +28,8 @@ def emit_controller(stock: Path, replacement: Path, output: Path):
         (
             replacement,
             "tinyehci/ehci.c",
-            "ae5db6aa873753f4d4c9eb3b183eddcdb1bf300e9027653d30c9267a83142f9d",
-            ((260, 291),),
+            "2f711720b0cac23fc772b3c314a54ba5bf9aaa7cea883a821eaa59ef78049600",
+            ((260, 297),),
         ),
         # Acquisition, reset, descriptor retries, first discovery, companion
         # handoff, VID/PID and list operations execute the stock branches.
