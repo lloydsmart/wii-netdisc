@@ -499,10 +499,17 @@ bytes, before external IOS charges. Writable sections and the 256-byte,
 eight-byte-aligned controller COMMON allocation match B-004. The change adds
 zero persistent bytes, DMA slots, heap allocations or IOS objects.
 
-A placement verdict requires independent implementation review, signed
-submission and merge, separately approved preparation and fresh execution
-approval for a matched B pair. The 16,128-byte working target remains 232
-bytes below this estimate.
+The [B-005 matched pair](fifth-b-attempt.md) subsequently confirmed this
+placement and both module-frame bounds. Overall B remains inconclusive.
+
+## Target qualification
+
+Follow [accepted ADR 0016](../../docs/decisions/0016-b005-target-qualification.md) for
+the separate owner approvals, clean initial state, independent read attribution
+and verified recovery. The first positive session ends after a known-byte DI
+read on the stock binding and recovery. Later overlap and fault trials need
+their own plans. A diagnostic cutoff records missing replies. The strict
+A oracle and B criteria still apply. The recovery gate remains closed.
 
 ## Ordinary development checks
 

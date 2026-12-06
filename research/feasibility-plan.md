@@ -67,6 +67,12 @@ polling. Replaying the map with its object sections projects 16,360 executable
 bytes. Placement needs a new matched pair. External IOS resource costs and A's synchronous acknowledgement deadline
 remain open. [B-004 review and measurement identities](experimental_ehci/fourth-b-attempt.md)
 
+**Experimentally verified on PC (6 December 2026).** [B-005](experimental_ehci/fifth-b-attempt.md)
+passed static placement, production reachability and module-owned resource review.
+External IOS capacity and lifetimes leave B inconclusive. [ADR 0016](../docs/decisions/0016-b005-target-qualification.md)
+sets a separately gated qualification sequence for one original Wii. Begin with
+recovery-readiness inventory after owner approval. R0 remains open.
+
 | ID | Question | Required evidence |
 | --- | --- | --- |
 | R0-01 | Where can disc reads use an alternative backing store? | Pinned d2x revision; traced call path, offsets, alignment and errors |

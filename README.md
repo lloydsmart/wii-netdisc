@@ -11,14 +11,15 @@ The experimental EHCI provider keeps stock DIPP and serves disc reads over NBD.
 The second PC run completed all 58 Experiment A trials. The corrected server
 handled the missing export and all three modelled launches passed. Experiment A
 failed because synchronous controller work delayed one acknowledgement by
-100 fixture microseconds. The fourth Experiment B pair linked and converted,
-but the replacement executable exceeded the stock four-page ceiling by 104
-bytes. Independent ARM review also found that a USB status poll reused its
-first sample on retry. The corrected ARM object resamples it. Replaying the
-measured layout projects 24 bytes of executable margin. Placement still
-requires a separately approved matched link. Wii compatibility is unverified.
-[Experiment A results](research/experimental_ehci/second-attempt.md) ·
-[B-004 placement and polling finding](research/experimental_ehci/fourth-b-attempt.md)
+100 fixture microseconds. B-005 passed placement, linked instruction and
+module-owned resource review with 24 executable bytes to spare. External IOS
+capacity and ownership remain open. Overall B is inconclusive.
+[Experiment A](research/experimental_ehci/second-attempt.md) ·
+[B-005 measurement](research/experimental_ehci/fifth-b-attempt.md)
+
+[ADR 0016](docs/decisions/0016-b005-target-qualification.md) sets the first Wii milestone:
+one attributable post-bind read through stock DIPP, then verified recovery.
+Each stage requires separate approval. The hardware recovery gate is closed.
 
 The [PC-only TCP experiment](research/tcp_peer/README.md) exercises the test
 peer and a simulated client using synthetic data on loopback.
