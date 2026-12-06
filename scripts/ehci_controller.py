@@ -28,7 +28,7 @@ def emit_controller(stock: Path, replacement: Path, output: Path):
         (
             replacement,
             "tinyehci/ehci.c",
-            "4d76828d1c7e18b8378d9e70f8982e7db02960a3eaa0328ac65ea0118e6603c3",
+            "ae5db6aa873753f4d4c9eb3b183eddcdb1bf300e9027653d30c9267a83142f9d",
             ((260, 291),),
         ),
         # Acquisition, reset, descriptor retries, first discovery, companion

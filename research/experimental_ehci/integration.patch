@@ -456,11 +456,19 @@
 +++ b/source/ehci-module/tinyehci/ehci.c
 @@ -26,0 +27 @@
 +/* Wii NetDisc EHCI modifications, 2026-12-02. GPL-3.0-only additions. */
-@@ -276 +277,3 @@
+@@ -268,2 +269 @@
+-	 * its dummy is used in hw_alt_next of many tds, to prevent the qh
+-	 * from automatically advancing to the next td after short reads.
++	 * The ring head remains available while the sole transfer qh is unlinked.
+@@ -275,2 +275,4 @@
+-	ehci->async->hw_alt_next = EHCI_LIST_END();//QTD_NEXT( ehci->async->dummy->qtd_dma);
 -    ehci->ctrl_buffer =  USB_Alloc(sizeof(usbctrlrequest));
++	ehci->async->hw_alt_next = EHCI_LIST_END();
 +	ehci->ctrl_buffer = USB_Alloc(sizeof(usbctrlrequest));
 +	if (!ehci->ctrl_buffer)
 +		return -ENOMEM;
+@@ -280,0 +283 @@
++	ehci_dma_map_bidir(ehci->async, sizeof(*ehci->async));
 @@ -322,2 +325,5 @@
 -		if (count != len)
 -			count -= (count % maxpacket);
@@ -472,31 +480,185 @@
 @@ -341 +347 @@
 -static void qh_end_transfer (void)
 +static void qh_end_transfer(struct ehci_urb *urb)
-@@ -350 +356 @@
+@@ -348,0 +355,4 @@
++                if ((token & QTD_STS_ACTIVE) && (urb->ep || !qtd->next)) {
++                        error = -1;
++                        break;
++                }
+@@ -350,3 +360,2 @@
 -                        qtd->urb->actual_length += qtd->length - QTD_LENGTH (token);
+-                if (!(qtd->length ==0 && ((token & 0xff)==QTD_STS_HALT)) &&
+-                    (token & QTD_STS_HALT)) {
 +                        urb->actual_length += qtd->length - QTD_LENGTH (token);
-@@ -375 +381 @@
++                if (token & QTD_STS_HALT) {
+@@ -371,0 +381,3 @@
++                /* A short bulk IN stops at its retired self-alternate. */
++                if (urb->ep && urb->input && QTD_LENGTH(token))
++                        break;
+@@ -375 +387 @@
 -                qtd->urb->actual_length = error;
 +                urb->actual_length = error;
-@@ -432 +438 @@
+@@ -432 +444 @@
 -	buf = urb->transfer_dma;
 +	buf = len ? urb->transfer_dma : 0;
-@@ -448,0 +455,2 @@
+@@ -448,0 +461,6 @@
 +		if (this_qtd_len < 0)
 +			goto cleanup;
-@@ -488,2 +495,0 @@
++		/* A short bulk IN refetches this retired, inactive qTD and
++		 * cannot advance to the ordinary next data qTD. */
++		if (urb->ep && is_input)
++			qtd->hw_alt_next = QTD_NEXT(qtd->qtd_dma);
+@@ -452,7 +469,0 @@
+-		/*
+-		 * short reads advance to a "magic" dummy instead of the next
+-		 * qtd ... that forces the queue to stop, for manual cleanup.
+-		 * (this will usually be overridden later.)
+-		 */
+-		if (is_input)
+-			qtd->hw_alt_next = ehci->asyncqh->hw_alt_next;
+@@ -488,2 +498,0 @@
 -		} else if(!(urb->transfer_buffer_length % maxpacket)) {
 -			//one_more = 1;
-@@ -637 +643 @@
+@@ -500,0 +510,4 @@
++			/* A short control IN still requires the status stage. */
++			if (is_input)
++				for (qtd_prev = head->next; qtd_prev != qtd; qtd_prev = qtd_prev->next)
++					qtd_prev->hw_alt_next = QTD_NEXT(qtd->qtd_dma);
+@@ -515,0 +529,25 @@
++/* Poll controller status independently of port ownership and USBINT.
++ * The unsigned timer difference also covers a counter wrap. */
++static int async_status(u32 mask, u32 wanted)
++{
++        u32 start = get_timer();
++        do {
++                u32 status = ehci_readl(&ehci->regs->status);
++                if (status & STS_FATAL) /* includes an all-ones MMIO read */
++                        return 0;
++                if ((status & mask) == wanted)
++                        return 1;
++        } while ((u32)(get_timer() - start) < 40000);
++        return 0;
++}
++
++extern void nd_ios_usb_fault(void);
++static void usb_quarantine(void)
++{
++        nd_ios_usb_fault();
++        /* Keep the submitting stack (including discovery and its URB)
++         * live. A resumed thread must never return to controller cleanup. */
++        for (;;)
++                os_thread_stop(os_get_thread_id());
++}
++
+@@ -529,0 +568,4 @@
++        /* Clear old W1C events before publishing this one-transfer schedule. */
++        ehci_writel(STS_INT | STS_ERR, &ehci->regs->status);
++        if (!async_status(STS_ASS | STS_INT | STS_ERR, STS_ASS))
++                return -ETIMEDOUT;
+@@ -608,0 +651 @@
++        u32 start = get_timer();
+@@ -611,8 +654,41 @@
+-        //print_hex_dump_bytes ("qh mem",0,(void*)qh,17*4);
+-        //retval = poll_transfer_end(1000*1000);
+-        ehci_dma_unmap_bidir(ehci->async->qh_dma,sizeof(struct ehci_qh));
+-        ehci_dma_unmap_bidir(qh->qh_dma,sizeof(struct ehci_qh));
+-        for(qtd = qh->qtd_head; qtd; qtd = qtd->next)
+-                ehci_dma_unmap_bidir(qtd->qtd_dma,sizeof(struct ehci_qtd));
+-
+-        // stop (unlink qh)
++        /* Only a retired final qTD establishes an inactive chain on a live
++         * schedule. A short or stale interrupt may leave later qTDs active. */
++        qtd = ehci->qtds[ehci->qtd_used - 1];
++        ehci_dma_unmap_bidir(qtd->qtd_dma, sizeof(*qtd));
++        if (!retval && !urb->ep && (qtd->hw_token & cpu_to_hc32(QTD_STS_ACTIVE))) {
++                /* The short-data USBINT can precede the control status IOC.
++                 * Give it the remainder of the original transfer timeout. */
++                while ((u32)(get_timer() - start) < usb_timeout * 2u &&
++                       (ehci_readl(&ehci->regs->port_status[dev->port]) &
++                        (PORT_CONNECT | PORT_OWNER)) == PORT_CONNECT &&
++                       !(ehci_readl(&ehci->regs->status) & (STS_FATAL | STS_ERR))) {
++                        ehci_usleep(10);
++                        ehci_dma_unmap_bidir(qtd->qtd_dma, sizeof(*qtd));
++                        if (!(qtd->hw_token & cpu_to_hc32(QTD_STS_ACTIVE)))
++                                break;
++                }
++        }
++        u32 cmd = ehci_readl(&ehci->regs->command);
++        int stopped = retval || (qtd->hw_token & cpu_to_hc32(QTD_STS_ACTIVE));
++        u32 running = ehci_readl(&ehci->regs->status);
++        if (!retval && !urb->ep) {
++                u32 port_status = ehci_readl(&ehci->regs->port_status[dev->port]);
++                if ((running & STS_ERR) ||
++                    (port_status & (PORT_CONNECT | PORT_OWNER)) != PORT_CONNECT)
++                        retval = -ENODEV;
++                else if (qtd->hw_token & cpu_to_hc32(QTD_STS_ACTIVE))
++                        retval = -ETIMEDOUT;
++                if (retval)
++                        stopped = 1;
++        }
++        if (!(cmd & CMD_ASE) || (cmd & CMD_IAAD) || !(running & STS_ASS) ||
++            (running & STS_FATAL))
++                usb_quarantine();
++        if (stopped) {
++                /* ASE was confirmed active before publication. Stop the
++                 * sole asynchronous schedule before removing a live QH. */
++                ehci_writel(cmd & ~CMD_ASE, &ehci->regs->command);
++                if (!async_status(STS_ASS, 0))
++                        usb_quarantine();
++        }
++        ehci_dma_unmap_bidir(ehci->async->qh_dma, sizeof(*qh));
+@@ -620,2 +696 @@
+-        ehci_dma_map_bidir(ehci->async,sizeof(struct ehci_qh));
+-        ehci_dma_unmap_bidir(ehci->async->qh_dma,sizeof(struct ehci_qh));
++        ehci_dma_map_bidir(ehci->async, sizeof(*qh));
+@@ -624,2 +699,14 @@
+-		// ack
+-		//ehci_writel( STS_RECL|STS_IAA|STS_INT, &ehci->regs->status);
++        if (stopped) {
++                /* The saved traversal cursor can still name the removed QH. */
++                ehci_writel(ehci->async->qh_dma, &ehci->regs->async_next);
++                ehci_writel(cmd, &ehci->regs->command);
++        } else {
++                /* EHCI 4.8.2: flush the unlink before a fresh doorbell. */
++                ehci_writel(STS_IAA, &ehci->regs->status);
++                if (!async_status(STS_IAA, 0))
++                        usb_quarantine();
++                ehci_writel(cmd | CMD_IAAD, &ehci->regs->command);
++                if (!async_status(STS_IAA, STS_IAA))
++                        usb_quarantine();
++                ehci_writel(STS_IAA, &ehci->regs->status);
++        }
+@@ -628,8 +715,5 @@
+-		if(urb->ep!=0){
+-                set_toggle(dev,urb->ep,(qh->hw_token & cpu_to_hc32(QTD_TOGGLE))?1:0);
+-                //ehci_dbg("toggle for ep %x: %d %d %x %X\n",urb->ep,get_toggle(dev,urb->ep),(qh->hw_token & cpu_to_hc32(QTD_TOGGLE)),qh->hw_token,dev->toggles);
+-			}
+-
+-        if(retval>=0)
+-        // wait hc really stopped
+-                retval = handshake(&ehci->regs->port_status[dev->port],&ehci->regs->async_next,~0,ehci->async->qh_dma,20*1000);
++        ehci_dma_unmap_bidir(qh->qh_dma, sizeof(*qh));
++        for (qtd = qh->qtd_head; qtd; qtd = qtd->next)
++                ehci_dma_unmap_bidir(qtd->qtd_dma, sizeof(*qtd));
++        if (urb->ep)
++                set_toggle(dev,urb->ep,(qh->hw_token & cpu_to_hc32(QTD_TOGGLE)) != 0);
+@@ -637 +721 @@
 -        qh_end_transfer();
 +        qh_end_transfer(urb);
-@@ -680 +686,2 @@
+@@ -677 +761 @@
+-        if (((u32)buf) > 0x13880000){// HW cannot access this buffer, we allow this for convenience
++        if (wLength && ((u32)buf) > 0x13880000){// HW cannot access this buffer, we allow this for convenience
+@@ -680 +764,2 @@
 -                ehci_dbg("alloc another buffer %p %p\n",buf,urb.transfer_buffer);
 +                if (!urb.transfer_buffer)
 +                        return -ENOMEM;
-@@ -1013 +1019,0 @@
+@@ -683 +768,2 @@
+-                memcpy(buf,urb.transfer_buffer,wLength);
++                if (ret >= 0 && urb.input)
++                        memcpy(buf, urb.transfer_buffer, ret);
+@@ -1013 +1098,0 @@
 -#include "usbstorage.h"
-@@ -1101 +1106,0 @@
+@@ -1101 +1185,0 @@
 -#include "usbstorage.c"
 --- a/source/ehci-module/usb_os.c
 +++ b/source/ehci-module/usb_os.c
@@ -621,6 +783,14 @@
 +bool sdio_WriteSectors(sec_t sector, sec_t numSectors, const void *buffer)
 +{
 +	return sdio_transfer(SDIO_CMD_WRITEMULTIBLOCK, sector, numSectors, (void *)buffer);
+--- a/source/ehci-module/tinyehci/ehci_defs.h
++++ b/source/ehci-module/tinyehci/ehci_defs.h
+@@ -49 +49 @@
+-} __attribute__ ((packed));
++};
+@@ -127 +127 @@
+-} __attribute__ ((packed));
++};
 --- a/source/ehci-module/tinyehci/ehci.h
 +++ b/source/ehci-module/tinyehci/ehci.h
 @@ -95 +95 @@

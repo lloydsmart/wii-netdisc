@@ -46,6 +46,17 @@ pages. Revised footprint and peak simultaneous demand await evidence.
 [First B attempt](experimental_ehci/first-b-attempt.md) ·
 [Second B attempt and attributed sizes](experimental_ehci/second-b-attempt.md)
 
+**Experimentally verified on PC (5 December 2026, R0-03/06).** B-003
+collected a matched pair. Independent review passed placement at 15,992
+executable and 96,640 writable bytes with zero added physical or virtual
+LOAD pages. The 12,288-byte startup stack is eight-byte aligned. The
+module-frame bounds are 408 bytes on the dispatcher and 368 on the worker.
+Overall B remains inconclusive. Review identified a USB retirement defect
+and unresolved IOS resource costs. The subsequent PC correction requires
+its own review and measurement. A's strict deadline remains open.
+[B-003 review and measurement identities](experimental_ehci/third-b-attempt.md) ·
+[Retirement mechanism and fixture](experimental_ehci/README.md#usb-transfer-retirement)
+
 | ID | Question | Required evidence |
 | --- | --- | --- |
 | R0-01 | Where can disc reads use an alternative backing store? | Pinned d2x revision; traced call path, offsets, alignment and errors |

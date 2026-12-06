@@ -24,6 +24,8 @@ static usbctrlrequest setup;
 static u8 sd_sector[512];
 static int handshake_mode;
 static unsigned port_polls;
+static struct ehci_qh *cleaned_head;
+static int head_published;
 static unsigned final_failures;
 static const void *last_payload;
 static unsigned payload_calls;
@@ -61,6 +63,13 @@ static u32 reg_read(const volatile void *reg)
 
 static void reg_write(u32 value, volatile void *reg)
 {
+    if (reg == &ehci->regs->async_next) {
+        if (!cleaned_head || value != ehci_virt_to_dma(cleaned_head))
+            abort();
+        head_published = 1;
+    }
+    if (reg == &ehci->regs->command && (value & CMD_ASE) && !head_published)
+        abort();
     int port = port_index(reg);
     if (port < 0)
         return;
@@ -97,6 +106,15 @@ void *ehci_maligned(int size, int alignment, int crossing)
 }
 
 dma_addr_t ehci_virt_to_dma(void *address) { return (dma_addr_t)(uintptr_t)address; }
+
+dma_addr_t ehci_dma_map_bidir(void *address, size_t length)
+{
+    if (!address || address != ehci->async || length != sizeof(*ehci->async) || head_published)
+        abort();
+    os_sync_after_write(address, length);
+    cleaned_head = address;
+    return ehci_virt_to_dma(address);
+}
 
 void *USB_Alloc(int size)
 {

@@ -41,6 +41,9 @@ class EHCIOwnershipTests(unittest.TestCase):
     def test_ambiguous_replies_aliases_and_cache_handoff(self):
         subprocess.run([self.binary, "ownership"], check=True, timeout=5)
 
+    def test_usb_quarantine_retains_dma_loan_and_settles_independent_read(self):
+        subprocess.run([self.binary, "usb-fault"], check=True, timeout=5)
+
     def test_packed_snapshot_shared_input_and_disjoint_output_loans(self):
         subprocess.run([self.binary, "vectors"], check=True, timeout=5)
 
