@@ -142,29 +142,14 @@ def sysroot_digest(path):
     return digest.hexdigest()
 
 
-def compile_guest(plan, inputs, out):
-    original = out / "stock"
-    replacement = out / "replacement"
-    record(out / "stock-source.json", source(original, inputs, plan, replacement=False))
-    record(out / "replacement-source.json", source(replacement, inputs, plan, replacement=True))
-    emit_controller(original, replacement, out)
-    check(sysroot_digest(Path(plan["sysroot"])) == plan["sysroot_sha256"], "guest sysroot contents")
+def guest_link_command(compiler, original, replacement, out):
     src = replacement / "source"
     ehci = src / "ehci-module"
     fixture = ROOT / "tests/native_ehci"
     dip = original / "source/dip-plugin"
-    for n, expected in (
-        ("plugin.c", "b3ac5b7f9b83069aaf4b6aec353d2b6d023ee95d473df54c6154aed7118221ab"),
-        ("wbfs.c", "bff355bfada250fe5b0b512ef7a4306c606dc66aa780346905d4afd92b9b0aba"),
-    ):
-        check(stock.digest(dip / n) == expected, "unchanged DIPP client/branches")
-    guest = out / "fixture-ppc"
     # -iquote keeps the pinned IOS errno.h and iovec ABI out of Linux libc headers.
     argv = [
-        plan["tools"]["cc"][0],
-        "--sysroot=" + plan["sysroot"],
-        "-m32",
-        "-mbig-endian",
+        *compiler,
         "-std=gnu11",
         "-O1",
         "-fcommon",
@@ -200,8 +185,31 @@ def compile_guest(plan, inputs, out):
         src / "cios-lib/ipc.c",
         ehci / "sdhc_local.c",
         "-o",
-        guest,
+        out / "fixture-ppc",
     ]
+    return argv
+
+
+def compile_guest(plan, inputs, out):
+    original = out / "stock"
+    replacement = out / "replacement"
+    record(out / "stock-source.json", source(original, inputs, plan, replacement=False))
+    record(out / "replacement-source.json", source(replacement, inputs, plan, replacement=True))
+    emit_controller(original, replacement, out)
+    check(sysroot_digest(Path(plan["sysroot"])) == plan["sysroot_sha256"], "guest sysroot contents")
+    dip = original / "source/dip-plugin"
+    for n, expected in (
+        ("plugin.c", "b3ac5b7f9b83069aaf4b6aec353d2b6d023ee95d473df54c6154aed7118221ab"),
+        ("wbfs.c", "bff355bfada250fe5b0b512ef7a4306c606dc66aa780346905d4afd92b9b0aba"),
+    ):
+        check(stock.digest(dip / n) == expected, "unchanged DIPP client/branches")
+    guest = out / "fixture-ppc"
+    argv = guest_link_command(
+        [plan["tools"]["cc"][0], "--sysroot=" + plan["sysroot"], "-m32", "-mbig-endian"],
+        original,
+        replacement,
+        out,
+    )
     with (out / "compile.log").open("x") as log:
         stock.command(argv, log)
     header = guest.read_bytes()[:52]

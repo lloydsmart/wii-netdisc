@@ -193,8 +193,9 @@ queue. It reuses the periodic timer's token and adds zero bytes of static
 storage, heap or arena reservation. The DMA range checks operate on the
 submitted address and length without retaining a second loan. B records the
 actual linked address and size of the data and stack reservations.
-Worst-case stack depths, simultaneous general-heap demand,
-cache effects and external IOS resource costs are open. Quarantine retains
+The [B-003 resource ledger](third-b-attempt.md#simultaneous-resource-ledger)
+records the module-frame and heap bounds of the measured implementation.
+IOS stack charges, allocator overhead and cache handoff remain open. Quarantine retains
 the existing reservations without allocating a second set.
 
 In the PowerPC test fixture, the controller address witness occupies one
@@ -220,8 +221,10 @@ strict deadline. The [first Experiment B attempt](first-b-attempt.md) stopped
 during stock reconciliation. In the [second B attempt](second-b-attempt.md)
 both sides linked and converted. The collector stopped at replacement stack
 alignment, and independent placement review found a fifth executable page.
-The historical A and B verdicts apply to their respective measured inputs.
-The revised implementation awaits independent review and measurement.
+The [third B pair](third-b-attempt.md) completed collection and passed
+independent placement review. Overall B remains inconclusive. Its USB
+finding led to the retirement correction below. Revised placement and live
+stack bounds await a separately approved measurement.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -289,7 +292,7 @@ dispatcher across expiry even when the worker and private alarm have
 progressed. A dispatcher that never returns instead exhausts the independent
 supervisor limit.
 
-## Replacement changes since B-002
+## Changes measured by B-003
 
 The dispatcher copies the packed IOCTLV fields into one naturally aligned
 16-byte ILP32 local and routes only the five provider commands through
@@ -304,8 +307,8 @@ exclusions for its relocated storage. All six corresponding production
 backings were inside the B-002 module reservation. Its ELF placed the arena
 at `0x13789300` (65,536 bytes), provider at `0x13799300` (428), saved profile
 at `0x137994c0` (256), work at `0x137995c0` (32), client at `0x137995e8`
-(72) and completion at `0x13799640` (32), all in `.bss`. Review those
-objects against the same link regions in the next pair.
+(72) and completion at `0x13799640` (32), all in `.bss`. B-003 reconciled those
+objects in its own writable LOAD.
 
 The only controller-state layout edit is eight-byte alignment on
 `struct ehci_hcd`. In the pinned upstream source the instance and pointer
@@ -313,13 +316,13 @@ are private to TinyEHCI. The ordinary ILP32 fixture checks all 17 member
 offsets and compares the entire header with stock after removing that
 attribute and its comment. The four new tail bytes round the object from
 252 to 256 bytes. At B-002's preceding address that would place the stack
-at `[0x137999a0, 0x1379c9a0)`. The next ELF must establish its actual
-address, both stack endpoints and the final writable pages.
+at `[0x137999a0, 0x1379c9a0)`. The [B-003 ELF](third-b-attempt.md#measured-placement) placed the stack
+at `[0x13799980, 0x1379c980)`.
 [Controller state and DMA descriptors](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/tinyehci/ehci.h)
 · [TinyEHCI instance](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/tinyehci.c)
 
 The following opportunities use the [measured B-002 contributions](second-b-attempt.md#executable-attribution).
-Revised ARM sizes and net savings await measurement.
+These were pre-measurement estimates. B-003 measured a net reduction of 2,544 executable bytes.
 
 | Change | Baseline evidence and estimate |
 | --- | --- |
@@ -336,17 +339,103 @@ allocation, arena slices or kernel objects. Linker padding can affect the
 net writable cost of the four extra controller bytes. Table-driven
 command/GO decoding and a scheduling redesign were deferred.
 
-After independent review and signed merge, seek preparation approval for
-**one matched B pair**. Bind execution separately to the merged SHA and new
-populated plan digest. Verify the stock control, compare the two original
-and converted images, reconcile each changed section including padding and
-division members, and report both physical and virtual page sets. Examine
-the private SD provenance, negative completion, startup stack alignment,
-generated packed-field accesses and nested live stack/heap demands. Record
-16,384 bytes as the four-page limit and 16,128 as the working target.
-Repeat A only under its own approval. The synchronous deadline miss,
-counter resolution and scheduling between final validation and reply remain
-relevant to that separate assessment.
+B-003 completed the matched comparison for these changes. The following
+USB correction postdates that pair.
+
+## USB transfer retirement
+
+The replacement uses one active queue head (QH), a permanent ring head and
+eight reusable queue element transfer descriptors (qTDs). Initialisation
+cleans the populated permanent head before publishing its address and enabling
+the schedule. Before each submission, the driver clears old completion/error
+flags and waits for the asynchronous schedule to be enabled. It publishes the
+descriptors before linking the QH. The ordinary transfer wait retains its
+port checks and existing timeout. A
+USBINT can also report a short packet, so the driver acquires the final qTD
+token before choosing how to retire the QH.
+
+- **Completed chain.** Once the final qTD is inactive, the driver publishes
+  the unlink. It checks for an outstanding doorbell, clears IAA, observes
+  it clear, rings the asynchronous-advance doorbell and waits for fresh IAA.
+  Only then does it release the transfer. The normal path leaves the
+  asynchronous schedule running.
+- **Failed transfer wait or active tail.** The driver clears ASE while the
+  QH is still linked and waits for ASS to clear. This controller-wide poll
+  is independent of the port. With the schedule idle, it unlinks, restores
+  ASYNCLISTADDR to the permanent ring head and re-enables the schedule. The
+  next submission waits for ASS. A transfer timeout still returns an error
+  after safe retirement. Each retirement status poll uses a wrap-safe
+  40,000-tick bound (about 21 ms at the project timer rate). A fatal or
+  all-ones status fails the poll.
+- **Short bulk IN.** Each non-final data qTD points Alternate Next at itself.
+  The final or sole qTD terminates both successor links. After an intermediate
+  short packet, EHCI retires that qTD, then refetches its now inactive token
+  and stops advancing the QH. A full qTD follows ordinary Next. EHCI
+  raises USBINT on a short packet even when only the final qTD has IOC. An
+  intermediate short leaves the final qTD active and takes the schedule-stop
+  retirement path. A final short can use confirmed IAA. Both return only the
+  transferred prefix, with no later data qTD consuming endpoint bytes.
+- **Control completion.** Control IN data qTDs alternate to the mandatory
+  status qTD. A short-data USBINT is followed by a bounded status wait; a
+  status USBERRINT, disconnect or expiry makes that wait fail. An active or
+  halted status qTD cannot establish success, including the zero-length
+  status qTD of a control request without data. Only a successful transfer
+  returns the actual data length. A bounced IN copies back exactly that
+  length after retirement; on failure it copies none. Direct DMA may already
+  have changed the caller's buffer before failure.
+
+The controller contract is EHCI revision 1.0 §§2.3.1–2.3.2, 4.8, 4.8.2,
+4.10.2–4.10.4 and 4.15.1.3. A visible ring link, disconnect or completion
+interrupt alone cannot release a DMA loan. The model assumes one schedule owner, ordered MMIO,
+working DMA cache handoff, an advancing timer and the specified status-bit
+semantics. Wii-specific controller behaviour remains unverified.
+[EHCI schedule and unlink rules](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/ehci-specification-for-usb.pdf#page=82) ·
+[EHCI queue advance](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/ehci-specification-for-usb.pdf#page=91)
+
+B-003's retained ARM disassembly used four byte loads for USBSTS, USBCMD and
+HCSPARAMS. The pinned header marked both register structures packed despite
+their naturally aligned 32-bit fields. The PC correction removes those two
+attributes, preserving all register offsets and the hardware addresses. This
+addresses the source-level alignment cause in status and doorbell reads used
+for retirement. Ordinary host checks verify the layout; a later authorised
+ARM instruction review must verify the new load widths. The first permanent
+head cache clean is likewise source checked, while target cache behaviour
+still needs validation.
+
+**If retirement stays uncertain**, the sole USB/SD dispatcher enters
+`usb_quarantine` inside the submitting call. It revokes provider admission
+and publication, retains the current immediate IPC record with every
+validated extent and attempts one negative reply to an independent pending
+WFS loan. Its worker only had private backing. A failed WFS reply pins that
+loan too. The dispatcher then stops its own thread in a non-returning loop.
+A return from the IOS stop syscall re-enters the stop. This freezes the
+nested URB, setup, QH/qTD pool, direct payload and any allocated bounce.
+First discovery cannot retry, read its device descriptor or overwrite the
+shared setup packet. Clear-halt cannot unwind into the next control call.
+The controller may still perform DMA into the retained backing. The bounce
+wrapper copies just the successful IN byte count after retirement.
+
+Terminal isolation costs service availability for this IOS instance. The
+active USB or discovery caller stays blocked. Later USB, SD, timer and WFS
+requests receive no dispatcher service. A worker blocked in a socket or IOS
+service, including a service waiting on USB, can retain its private backing
+and handles. This design relies on the accepted caller loan lasting through
+reply and keeping all its cache lines exclusive. It provides no evidence of
+safe teardown, forced caller cancellation, reloading or resuming the controller.
+The independent WFS failure can itself be late under synchronous controller
+load. The strict acknowledgement deadline and all 58 A trials still apply.
+
+The correction adds no static bytes, heap buffers, descriptor slots, stack
+reservations or IOS objects, and keeps the supported transfer extent. A
+zero-data control request bypasses bounce allocation. Existing allocations
+and dispatcher frames can stay live indefinitely on terminal failure. The new elapsed-time sample,
+command snapshot, stop decision, poll temporaries and nested failure calls
+change register pressure and possible stack use. The additional status check,
+cache clean and naturally aligned register reads have unmeasured code cost.
+B-003's 408-byte dispatcher bound applies only to its ELF. We expect positive
+executable growth from the status polls, short-transfer checks and quarantine path. The net byte cost,
+alignment and revised stack depths require a new measured link. Independent
+review precedes submission and any separate measurement approval.
 
 ## Ordinary development checks
 

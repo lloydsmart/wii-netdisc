@@ -13,6 +13,7 @@ import unittest
 
 from scripts import ehci_experiment as ex
 from scripts import ehci_footprint as footprint
+from scripts.ehci_native import guest_link_command
 from scripts.ehci_controller import emit_controller, excerpts
 from test_attribution_dip import archive, binary
 
@@ -65,6 +66,27 @@ class EHCIInputTests(unittest.TestCase):
             ex.apply_overlay(replacement, pinned)
             yield original, replacement, work
 
+    def test_guest_startup_links_with_guest_bindings(self):
+        with self.public_trees() as (original, replacement, work):
+            emit_controller(original, replacement, work)
+            # Link the reachable EHCI_Init call graph on the host. The stock DIPP
+            # client requires ILP32 and is outside this startup path.
+            argv = guest_link_command(
+                [
+                    "cc",
+                    "-ffunction-sections",
+                    "-fdata-sections",
+                    "-nostartfiles",
+                    "-Wl,--gc-sections,-e,EHCI_Init,--require-defined=EHCI_Init",
+                ],
+                original,
+                replacement,
+                work,
+            )
+            argv.remove(ex.ROOT / "tests/native_ehci/stock.c")
+            linked = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            self.assertEqual(linked.returncode, 0, linked.stderr)
+
     def test_public_controller_excerpts_and_shared_source_isolation(self):
         with self.public_trees() as (original, replacement, work):
             # Compare the whole ordinary library and DIPP trees, including their scripts.
@@ -95,6 +117,19 @@ class EHCIInputTests(unittest.TestCase):
                     expected.extend(line + b"\n")
                 expected.extend(b"\n")
             self.assertEqual(inc, expected)
+            init = (replacement / footprint.EHCI / "tinyehci/ehci.c").read_bytes()
+            init = init[
+                init.index(b"static int ehci_init(void)") : init.index(b"static int\nqtd_fill(")
+            ]
+            clean = b"ehci_dma_map_bidir(ehci->async, sizeof(*ehci->async));"
+            self.assertEqual(init.count(clean), 1)
+            self.assertLess(
+                init.index(b"ehci->async->hw_alt_next = EHCI_LIST_END();"), init.index(clean)
+            )
+            self.assertLess(
+                init.index(clean),
+                init.index(b"ehci_writel( ehci->async->qh_dma, &ehci->regs->async_next)"),
+            )
 
     def test_private_controller_state_layout(self):
         with self.public_trees() as (original, replacement, work):
@@ -117,18 +152,38 @@ class EHCIInputTests(unittest.TestCase):
                 + '_Static_assert(sizeof(struct stock_hcd) == 252, "stock state");\n'
                 + '_Static_assert(sizeof(struct ehci_hcd) == 256, "private state");\n'
                 + '_Static_assert(_Alignof(struct ehci_hcd) == 8, "private alignment");\n'
+                + '_Static_assert(_Alignof(struct ehci_caps) == 4, "caps word alignment");\n'
+                + '_Static_assert(sizeof(struct ehci_caps) == 20, "caps size");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_caps, hc_capbase) == 0, "CAPLENGTH/HCIVERSION");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_caps, hcs_params) == 4, "HCSPARAMS");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_caps, hcc_params) == 8, "HCCPARAMS");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_caps, portroute) == 12, "port route");\n'
+                + '_Static_assert(_Alignof(struct ehci_regs) == 4, "operational word alignment");\n'
+                + '_Static_assert(sizeof(struct ehci_regs) == 68, "operational size");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_regs, command) == 0, "USBCMD");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_regs, status) == 4, "USBSTS");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_regs, async_next) == 24, "ASYNCLISTADDR");\n'
+                + '_Static_assert(__builtin_offsetof(struct ehci_regs, port_status) == 68, "PORTSC");\n'
                 + "".join(
                     f"_Static_assert(__builtin_offsetof(struct ehci_hcd, {f}) == "
                     f'__builtin_offsetof(struct stock_hcd, {f}), "{f}");\n'
                     for f in fields
                 )
             )
-            # Exclude changes to hardware descriptors and registers elsewhere in the header.
+            # The private state alignment is the sole ehci.h change.
             patched_dir = replacement / footprint.EHCI / "tinyehci"
             aligned = (
                 "} __attribute__((aligned(8))); /* EHCI-private state precedes the kept stack. */"
             )
             self.assertEqual((patched_dir / "ehci.h").read_text().replace(aligned, "};"), header)
+            # Only the capability and operational MMIO structs shed packed;
+            # the debug register layout and all other definitions remain exact.
+            stock_defs = (stock_dir / "ehci_defs.h").read_text()
+            self.assertEqual(stock_defs.count("} __attribute__ ((packed));"), 3)
+            self.assertEqual(
+                (patched_dir / "ehci_defs.h").read_text(),
+                stock_defs.replace("} __attribute__ ((packed));", "};", 2),
+            )
             subprocess.run(
                 [
                     "cc",
@@ -155,15 +210,48 @@ class EHCIInputTests(unittest.TestCase):
             with (work / "controller_transfers.inc").open("xb") as out:
                 for name, spans in (
                     ("ehci-mem.c", ((23, 41),)),
-                    ("ehci.c", ((32, 37), (294, 666))),
+                    ("ehci.c", ((32, 37), (166, 172), (177, 256))),
+                    ("usb.c", ((7, 7), (229, 233))),
                 ):
                     lines = (controller / name).read_bytes().splitlines(keepends=True)
                     for first, last in spans:
                         out.writelines(lines[first - 1 : last])
+                body = (controller / "ehci.c").read_bytes()
+                for first, following in (
+                    (b"static int\nqtd_fill(", b"int ehci_reset_port_old("),
+                    (b"int ehci_init_port(", b"int ehci_reset_port("),
+                ):
+                    out.write(body[body.index(first) : body.index(following)])
+            fixture = ex.ROOT / "tests/native_ehci/ownership"
+            loan = work / "controller_loan.o"
+            subprocess.run(
+                [
+                    "cc",
+                    "-std=gnu11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-DND_EHCI_FIXTURE",
+                    "-DND_CONTROLLER_LOAN",
+                    "-Dmain=ownership_driver",
+                    "-I",
+                    fixture,
+                    "-I",
+                    ex.MODULE,
+                    "-c",
+                    fixture / "ownership.c",
+                    "-o",
+                    loan,
+                ],
+                check=True,
+                timeout=15,
+            )
             binary_path = work / "controller_paths"
             subprocess.run(
                 [
                     "cc",
+                    "-no-pie",
                     "-std=gnu11",
                     "-O2",
                     "-Wall",
@@ -176,13 +264,42 @@ class EHCIInputTests(unittest.TestCase):
                     "-iquote",
                     replacement / "source/cios-lib",
                     ex.ROOT / "tests/native_ehci/controller_paths.c",
+                    loan,
+                    ex.MODULE / "nd_arena.c",
+                    ex.MODULE / "nbd.c",
                     "-o",
                     binary_path,
                 ],
                 check=True,
                 timeout=15,
             )
-            subprocess.run([binary_path], check=True, timeout=5)
+            for case in (
+                "ordinary",
+                "full-bulk",
+                "timeout",
+                "disconnect",
+                "stale-completion",
+                "short-bulk",
+                "short-control",
+                "short-control-status-halt",
+                "short-control-status-error",
+                "short-control-status-timeout",
+                "short-control-status-halt-bounce",
+                "short-control-status-error-bounce",
+                "short-control-status-timeout-bounce",
+                "zero-control",
+                "zero-control-status-halt",
+                "zero-control-status-error",
+                "zero-control-status-timeout",
+                "advance-stuck",
+                "stale-advance",
+                "schedule-lost",
+                "bounce-stuck",
+                "discovery-stuck",
+                "clear-halt-stuck",
+            ):
+                with self.subTest(case=case):
+                    subprocess.run([binary_path, case], check=True, timeout=5)
 
     def test_private_dispatchers_compile_with_pinned_headers(self):
         # TinyEHCI defines __GNUG__ in C. A later stddef.h can redefine NULL
@@ -240,7 +357,8 @@ class EHCIInputTests(unittest.TestCase):
             (work / "dma_map.inc").write_bytes(lines(footprint.EHCI / "tinyehci/ehci.c", 533, 538))
             # Post-overlay qh_urb_transaction chooses the first data-buffer address.
             controller = (ehci / "tinyehci/ehci.c").read_bytes().splitlines(keepends=True)
-            (work / "dma_buffer.inc").write_bytes(controller[438 - 1])
+            self.assertEqual(controller[444 - 1].strip(), b"buf = len ? urb->transfer_dma : 0;")
+            (work / "dma_buffer.inc").write_bytes(controller[444 - 1])
             binary_path = work / "dma"
             subprocess.run(
                 [

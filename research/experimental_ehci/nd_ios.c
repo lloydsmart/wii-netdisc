@@ -163,6 +163,16 @@ static void fail(void)
         (void)retire_pending(-1);
 }
 
+void nd_ios_usb_fault(void)
+{
+    /* Keep the USB request and every claimed line in its immediate slot.
+     * Only the independent worker loan can be settled. Its worker never
+     * received the caller's destination and loses publication authority. */
+    provider.current = NULL;
+    provider.halted = 1;
+    fail();
+}
+
 int nd_ios_ack(ipcmessage *message, int result)
 {
     struct loan *current = provider.current;

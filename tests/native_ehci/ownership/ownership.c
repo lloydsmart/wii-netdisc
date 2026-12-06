@@ -354,6 +354,31 @@ static int available(const void *p, u32 size)
     return caller_lines(p, size, &span);
 }
 
+static void check_usb_fault(int ambiguous_read_reply)
+{
+    initialize();
+    begin_read();
+    lose_held_reply = ambiguous_read_reply;
+    ipcmessage *usb = message(0x500, 1, 2, 1, 0x1500);
+    ioctlv *v = usb->ioctlv.vector;
+    v[0] = (ioctlv){cpu + 0x1800, 1};
+    v[1] = (ioctlv){cpu + 0x1840, 2};
+    v[2] = (ioctlv){cpu + BUFFER + 64, 128};
+    nd_ioctlv call;
+    nd_decode_ioctlv(&call, usb);
+    assert(!nd_ios_message(usb) && nd_transfer_list(&call, 3, 1));
+    nd_ios_usb_fault();
+    assert(provider.state == ND_FAILED && provider.halted && !provider.active);
+    assert(!available(usb, sizeof(*usb)) && !available(v, 3 * sizeof(*v)));
+    assert(!available(alias + BUFFER + 64, 1) && !available(alias + BUFFER + 191, 1));
+    assert(held_replies == 1 && held_result < 0 && !ordinary_replies);
+    assert(available(alias + BUFFER, 64) == !ambiguous_read_reply);
+    assert(nd_ios_ack(usb, -1) < 0 && nd_ios_ack(usb, 0) < 0);
+    assert(nd_ios_message(status()));
+    complete_read();
+    assert(held_replies == 1 && !ordinary_replies && ram[BUFFER + 3] == 0x81);
+}
+
 static void check_ambiguity(int also_lose_read)
 {
     initialize();
@@ -554,6 +579,55 @@ static void map_shared_ram(void)
 #include "dma.h"
 #endif
 
+#ifdef ND_CONTROLLER_LOAN
+/* Called by the controller translation unit, which uses the public d2x ABI.
+ * Keep its host-side register types separate from this synthetic IOS ABI. */
+static ipcmessage *usb_loan;
+
+void fixture_usb_submit(void *buffer, u32 bytes, unsigned operands)
+{
+    if (!cpu) {
+        map_shared_ram();
+        initialize();
+        begin_read();
+    }
+    usb_loan = message(0x500, 1, operands ? operands - 1 : 0, !!operands, 0x1500);
+    assert(!nd_ios_message(usb_loan));
+    if (!operands) {
+        usb_loan->command = IOS_OPEN;
+        usb_loan->open.device = strcpy((char *)cpu + 0x1800, "/dev/usb2");
+        assert(nd_ios_open_path(usb_loan->open.device));
+        return;
+    }
+    ioctlv *v = usb_loan->ioctlv.vector;
+    for (unsigned i = 0; i < operands - 1; ++i)
+        v[i] = (ioctlv){cpu + 0x1800 + 32 * i, 1};
+    v[operands - 1] = (ioctlv){buffer, bytes};
+    nd_ioctlv call;
+    nd_decode_ioctlv(&call, usb_loan);
+    assert(nd_transfer_list(&call, operands, 1));
+}
+
+void fixture_usb_reply(int result)
+{
+    assert(provider.active && !held_replies && !nd_ios_ack(usb_loan, result));
+}
+
+void fixture_usb_parked(void)
+{
+    assert(provider.halted && provider.state == ND_FAILED && !provider.current);
+    assert(held_replies == 1 && held_result < 0 && !ordinary_replies);
+    assert(!available(usb_loan, sizeof(*usb_loan)) && nd_ios_ack(usb_loan, -1) < 0);
+    if (usb_loan->command == IOS_IOCTLV) {
+        ioctlv *v = usb_loan->ioctlv.vector + usb_loan->ioctlv.num_in;
+        assert(!available(v->data, v->len));
+    }
+    assert(nd_ios_message(status()));
+    complete_read();
+    assert(held_replies == 1 && ram[BUFFER + 3] == 0x81);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -562,6 +636,11 @@ int main(int argc, char **argv)
         return 0;
     }
     map_shared_ram();
+    if (!strcmp(argv[1], "usb-fault")) {
+        check_usb_fault(0);
+        check_usb_fault(1);
+        return 0;
+    }
 #ifdef ND_PUBLIC_DMA
     if (!strcmp(argv[1], "dma")) {
         check_dma();
