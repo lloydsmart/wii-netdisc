@@ -103,7 +103,7 @@ class EHCIInputTests(unittest.TestCase):
             expected = bytearray()
             for root, src, first, last in (
                 (replacement, "tinyehci/ehci-mem.c", 43, 85),
-                (replacement, "tinyehci/ehci.c", 260, 291),
+                (replacement, "tinyehci/ehci.c", 260, 297),
                 (original, "tinyehci/ehci.c", 794, 992),
                 (original, "tinyehci/ehci.c", 1014, 1079),
                 (original, "tinyehci/ehci.c", 1081, 1099),
@@ -210,7 +210,7 @@ class EHCIInputTests(unittest.TestCase):
             with (work / "controller_transfers.inc").open("xb") as out:
                 for name, spans in (
                     ("ehci-mem.c", ((23, 41),)),
-                    ("ehci.c", ((32, 37), (166, 172), (177, 256))),
+                    ("ehci.c", ((32, 37), (166, 172), (177, 256), (260, 263))),
                     ("usb.c", ((7, 7), (229, 233))),
                 ):
                     lines = (controller / name).read_bytes().splitlines(keepends=True)
@@ -357,8 +357,8 @@ class EHCIInputTests(unittest.TestCase):
             (work / "dma_map.inc").write_bytes(lines(footprint.EHCI / "tinyehci/ehci.c", 533, 538))
             # Post-overlay qh_urb_transaction chooses the first data-buffer address.
             controller = (ehci / "tinyehci/ehci.c").read_bytes().splitlines(keepends=True)
-            self.assertEqual(controller[444 - 1].strip(), b"buf = len ? urb->transfer_dma : 0;")
-            (work / "dma_buffer.inc").write_bytes(controller[444 - 1])
+            self.assertEqual(controller[450 - 1].strip(), b"buf = len ? urb->transfer_dma : 0;")
+            (work / "dma_buffer.inc").write_bytes(controller[450 - 1])
             binary_path = work / "dma"
             subprocess.run(
                 [

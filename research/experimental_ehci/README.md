@@ -194,7 +194,8 @@ storage, heap or arena reservation. The DMA range checks operate on the
 submitted address and length without retaining a second loan. B records the
 actual linked address and size of the data and stack reservations.
 The [B-003 resource ledger](third-b-attempt.md#simultaneous-resource-ledger)
-records the module-frame and heap bounds of the measured implementation.
+records the heap bounds and simultaneous demand. The [B-004 review](fourth-b-attempt.md)
+updates the module-frame bounds to 416 dispatcher and 368 worker bytes.
 IOS stack charges, allocator overhead and cache handoff remain open. Quarantine retains
 the existing reservations without allocating a second set.
 
@@ -221,10 +222,13 @@ strict deadline. The [first Experiment B attempt](first-b-attempt.md) stopped
 during stock reconciliation. In the [second B attempt](second-b-attempt.md)
 both sides linked and converted. The collector stopped at replacement stack
 alignment, and independent placement review found a fifth executable page.
-The [third B pair](third-b-attempt.md) completed collection and passed
-independent placement review. Overall B remains inconclusive. Its USB
-finding led to the retirement correction below. Revised placement and live
-stack bounds await a separately approved measurement.
+The [third B pair](third-b-attempt.md) passed independent placement review.
+Its USB finding led to the retirement correction below. The [fourth B pair](fourth-b-attempt.md)
+linked and converted both images. The collector correctly rejected the
+replacement's fifth executable page. Its 16,488-byte executable exceeded
+the four-page ceiling by 104 bytes. The writable pages and eight-byte
+startup stack alignment met their checks. B-004 failed static placement
+and consumed its approval.
 
 | Requirement | Mechanism and observation |
 | --- | --- |
@@ -395,12 +399,14 @@ semantics. Wii-specific controller behaviour remains unverified.
 B-003's retained ARM disassembly used four byte loads for USBSTS, USBCMD and
 HCSPARAMS. The pinned header marked both register structures packed despite
 their naturally aligned 32-bit fields. The PC correction removes those two
-attributes, preserving all register offsets and the hardware addresses. This
-addresses the source-level alignment cause in status and doorbell reads used
-for retirement. Ordinary host checks verify the layout; a later authorised
-ARM instruction review must verify the new load widths. The first permanent
-head cache clean is likewise source checked, while target cache behaviour
-still needs validation.
+attributes, preserving all register offsets and the hardware addresses.
+B-004 instruction review confirmed word-width register access. In
+`async_status`, however, the retry branch bypassed both the USBSTS read
+and its fatal-bit test. Only the timer reloaded. A status change after the
+first sample could therefore go unseen through timeout. The control
+status-stage wait and legacy handshake resampled their registers. The PC
+fixture models delayed IAA and ASS. Wii cache behaviour still needs
+validation. [B-004 instruction findings](fourth-b-attempt.md)
 
 **If retirement stays uncertain**, the sole USB/SD dispatcher enters
 `usb_quarantine` inside the submitting call. It revokes provider admission
@@ -430,12 +436,73 @@ reservations or IOS objects, and keeps the supported transfer extent. A
 zero-data control request bypasses bounce allocation. Existing allocations
 and dispatcher frames can stay live indefinitely on terminal failure. The new elapsed-time sample,
 command snapshot, stop decision, poll temporaries and nested failure calls
-change register pressure and possible stack use. The additional status check,
-cache clean and naturally aligned register reads have unmeasured code cost.
-B-003's 408-byte dispatcher bound applies only to its ELF. We expect positive
-executable growth from the status polls, short-transfer checks and quarantine path. The net byte cost,
-alignment and revised stack depths require a new measured link. Independent
-review precedes submission and any separate measurement approval.
+change register pressure and stack use. B-004 measured 496 additional
+executable bytes over B-003. Its dispatcher module-frame bound grew from 408
+to 416 bytes. The worker bound stayed at 368 bytes.
+
+## Compile-only polling correction
+
+The first development variant uses a local `volatile struct ehci_regs *` in
+`async_status`. This makes the USBSTS member itself volatile and keeps the
+existing MMIO accessor and fixture boundary. GCC PR 45704 documents a matching
+historical fold of a volatile dereference to its unqualified underlying object.
+The exact internal pass taken by the r32 binary was not observed.
+[GCC correction and regression](https://github.com/gcc-mirror/gcc/commit/06baaba377b39dbc49f3dcd8289df5d0657a01c4) ·
+[Pinned MMIO accessor](https://github.com/wiidev/d2x-cios/blob/33ad1eeeb8f562df99e7d7ca428fdd36e0e31be7/source/ehci-module/tinyehci.c#L50)
+
+Supply the relocatable object and its qualified `arm-eabi-objdump -dr` listing
+to the [instruction check](../../scripts/ehci_poll_check.py). It binds the
+listing bytes and controller-pointer relocation to the object and checks the
+reviewed Thumb instruction sequence. A compiler change producing a different
+instruction sequence needs fresh inspection.
+
+```sh
+python3 -B -m scripts.ehci_poll_check OBJECT_DISASSEMBLY TINYEHCI_OBJECT
+```
+
+| Object-relative offsets | B-004 | Corrected object |
+| --- | --- | --- |
+| USBSTS and fatal bit | `+0x0c ldr r2,[r2,#4]` once. `lsls r6,r2,#27` exposes bit 4 for `bmi`. | `+0x10 ldr r2,[r7,#4]` on every retry, then `tst r5,r2` with `r5 = 16`. Fatal branches to failure before a match, including all-ones. |
+| Mask and match | Masked sample saved in `r5` and compared at `+0x1a`. | `+0x16 ands r2,r0`, then `cmp r2,r1`. A match returns one. |
+| Timer and retry | HW_TIMER word read at `+0x1e`. `+0x24 bls +0x1a` skips USBSTS and fatal. | HW_TIMER word read at `+0x1c`. Subtract the initial tick modulo 2³², compare to 39,999, then `+0x22 bls +0x10`. |
+
+The candidate drops the transfer-QH self-link overwritten before its first
+clean. Four hardware-visible stores call one out-of-line encoder using the
+existing `QH_NEXT` mask, tag and byte order. Publication and cache acquisition
+retain their order. The object check rejects B-004 and accepts this variant.
+
+| Retained function section, including literal pools | B-004 bytes | Candidate bytes |
+| --- | ---: | ---: |
+| `ehci_init` | 168 | 136 |
+| `ehci_do_urb` | 1,012 | 884 |
+| `async_status` | 60 | 56 |
+| `qh_link` | 0 | 38 |
+
+The four sections save 126 bytes net. The only new call relocations are four
+Thumb calls to the leaf encoder. The prior discarded functions (18 sections,
+1,716 bytes) remain unreferenced by retained code. Undefined symbols and
+compiler-runtime dependencies match B-004. The relocatable file itself grew
+from 15,728 to 15,748 bytes. Replaying the retained input order, sizes and
+alignments reproduces the B-004 span. Substitution adds two bytes before
+`ehci_init` and removes four before `worker`, for a projected saving of 128
+bytes and occupancy of **16,360**. This leaves **24 bytes** on the fourth
+page, conditional on the same archive selection, linker relaxation and
+eight-byte interworking stub. One of the three authorised ARM compiles
+sufficed. The descriptor builder and completion decisions retain their
+previous implementation.
+
+The poll's saved registers cost 20 bytes, up from 16. The QH encoder is a
+zero-frame, call-free leaf. `ehci_init` and `ehci_do_urb` retain their 16-
+and 48-byte frames. The poll is off the deepest descriptor-construction
+path. The projected module peaks remain 416 dispatcher and 368 worker
+bytes, before external IOS charges. Writable sections and the 256-byte,
+eight-byte-aligned controller COMMON allocation match B-004. The change adds
+zero persistent bytes, DMA slots, heap allocations or IOS objects.
+
+A placement verdict requires independent implementation review, signed
+submission and merge, separately approved preparation and fresh execution
+approval for a matched B pair. The 16,128-byte working target remains 232
+bytes below this estimate.
 
 ## Ordinary development checks
 

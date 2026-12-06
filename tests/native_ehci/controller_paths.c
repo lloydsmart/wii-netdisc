@@ -36,6 +36,12 @@ static struct ehci_urb *owner;
 static u32 command, status, port, cursor;
 static u32 hw_cursor;
 static unsigned executed, written_max, short_boundary, writes_after_short;
+struct poll_samples {
+    u32 first, changed;
+    unsigned change_on;
+};
+static const struct poll_samples *poll_samples;
+static unsigned poll_reads;
 
 static int scenario(const char *name) { return !strcmp(trial, name); }
 static u32 get_timer(void) { return now += 1000; }
@@ -62,11 +68,20 @@ dma_addr_t ehci_dma_map_bidir(void *p, u32 len)
     if (p == &head) {
         if (head.hw_next == QH_NEXT(active.qh_dma)) {
             assert(!owned && (command & CMD_ASE) && (status & STS_ASS) && !(status & STS_INT));
+            /* Both published horizontal links name the other QH with type 2. */
+            assert(hc32_to_cpu(head.hw_next) == (active.qh_dma | 2u));
+            assert(hc32_to_cpu(active.hw_next) == (head.qh_dma | 2u));
             owner = active.qtd_head->urb;
             count = ehci->qtd_used;
             assert(count && count <= EHCI_MAX_QTD);
             for (int i = 0; i < count; ++i) {
                 assert(pool[i].urb == owner);
+                u32 next = i + 1 < count ? pool[i + 1].qtd_dma : 1u;
+                assert(hc32_to_cpu(pool[i].hw_next) == next);
+                if (owner->ep && owner->input) {
+                    u32 alternate = i + 1 < count ? pool[i].qtd_dma : 1u;
+                    assert(hc32_to_cpu(pool[i].hw_alt_next) == alternate);
+                }
                 if (!owner->ep && owner->input && i > 0 && i < count - 1)
                     assert(pool[i].hw_alt_next == QTD_NEXT(pool[count - 1].qtd_dma));
                 assert(pool[i].hw_token & cpu_to_hc32(QTD_STS_ACTIVE));
@@ -114,6 +129,8 @@ static u32 reg_read(volatile void *reg)
     if (reg == &mmio.regs.command)
         return command;
     assert(reg == &mmio.regs.status);
+    if (poll_samples)
+        return ++poll_reads < poll_samples->change_on ? poll_samples->first : poll_samples->changed;
     if (scenario("schedule-lost") && completions)
         status &= ~STS_ASS;
     if (owned && !(command & CMD_ASE)) {
@@ -371,6 +388,35 @@ int ehci_reset_usb_port(int n)
 #include "controller_transfers.inc"
 #pragma GCC diagnostic pop
 
+static void check_polling(void)
+{
+    static const struct {
+        struct poll_samples samples;
+        u32 mask, wanted;
+        unsigned reads;
+        int result;
+    } cases[] = {
+        {{STS_ASS, STS_ASS | STS_IAA, 4}, STS_IAA, STS_IAA, 4, 1},
+        {{STS_ASS, STS_INT, 4}, STS_ASS, 0, 4, 1},
+        {{0, STS_FATAL | STS_IAA, 2}, STS_IAA, STS_IAA, 2, 0},
+        {{0, UINT32_MAX, 2}, STS_IAA, STS_IAA, 2, 0},
+        /* At 1,000 ticks per retry, sample 40 is at 39,000 elapsed ticks.
+         * Reaching 40,000 after that miss must exclude sample 41. */
+        {{0, STS_IAA, 40}, STS_IAA, STS_IAA, 40, 1},
+        {{0, STS_IAA, 41}, STS_IAA, STS_IAA, 40, 0},
+    };
+    ehci->regs = &mmio.regs;
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        u32 before = UINT32_MAX - 1500;
+        now = before;
+        poll_reads = 0;
+        poll_samples = &cases[i].samples;
+        assert(async_status(cases[i].mask, cases[i].wanted) == cases[i].result);
+        assert(poll_reads == cases[i].reads && now < before);
+    }
+    poll_samples = NULL;
+}
+
 static void check_packets(void)
 {
     const unsigned lengths[] = {0,    1,    7,     8,     63,    64,    511,  512,
@@ -522,12 +568,19 @@ static void check_transfers(void)
     assert(result == 64 && !owned);
     fixture_usb_reply(result);
     assert(high[0] == 0x4b && high[63] == 0x4b && bounce_frees == 1 + bounced && !bounce_live);
+    /* The only bulk IN descriptor is also the final descriptor. */
+    memset(payload, 0x32, 64);
+    fixture_usb_submit(payload, 64, 3);
+    result = ehci_bulk_message(dev, 0x81, 64, payload);
+    assert(count == 1 && executed == 1 && result == 57 && !owned);
+    assert(written_max == 57 && payload[56] == 0x4b && payload[57] == 0x32);
+    fixture_usb_reply(result);
     halt_qtd = 1;
     fixture_usb_submit(payload, sizeof(payload), 3);
     result = ehci_bulk_message(dev, 1, sizeof(payload), payload);
     assert(result < 0 && !owned);
     fixture_usb_reply(result);
-    assert(!owned && retires == 3 && !ehci->qtd_used);
+    assert(!owned && retires == 4 && !ehci->qtd_used);
 }
 
 static s32 __sd0_sdhc;
@@ -585,6 +638,7 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     trial = argv[1];
+    check_polling();
     check_packets();
     check_transfers();
     check_sd();
