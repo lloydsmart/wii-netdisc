@@ -1,0 +1,704 @@
+--- a/source/dip-plugin/wbfs.h
++++ b/source/dip-plugin/wbfs.h
+@@ -19,0 +20,2 @@
++/* Wii NetDisc selector modifications, 2026-11-29. GPL-3.0-only additions. */
++
+@@ -24,2 +26,5 @@
+-s32  WBFS_Open (u32 device, u8 *disid);
+-void WBFS_Close(void);
++#define WBFS_VIRTUAL 3
++const char *WBFS_Root(u32 device);
++s32  WBFS_Open(u32 device, u8 *discid, s32 *acquired);
++void WBFS_Publish(s32 fd);
++s32  WBFS_Close(void);
+--- a/source/dip-plugin/wbfs.c
++++ b/source/dip-plugin/wbfs.c
+@@ -20,0 +21,2 @@
++/* Wii NetDisc selector modifications, 2026-11-29. GPL-3.0-only additions. */
++
+@@ -24,0 +27 @@
++#include "wbfs.h"
+@@ -32 +35 @@
+-static char *devFs[] = { "/dev/usb2", "/dev/sdio/sdhc" };
++static const char *const devFs[] = { "/dev/usb2", "/dev/sdio/sdhc", "/dev/wnd" };
+@@ -41 +44 @@
+-s32 WBFS_Open(u32 device, u8 *discid)
++const char *WBFS_Root(u32 device)
+@@ -43,4 +46,15 @@
+-	/* Open device */
+-	devFd = os_open(devFs[device], 1);
+-	if (devFd < 0)
+-		return devFd;
++	if (!device || device > sizeof(devFs) / sizeof(devFs[0]))
++		return NULL;
++	return devFs[device - 1];
++}
++
++s32 WBFS_Open(u32 device, u8 *discid, s32 *acquired)
++{
++	const char *root = WBFS_Root(device);
++	*acquired = -1;
++	if (!root)
++		return IPC_EINVAL;
++
++	*acquired = os_open(root, 1);
++	if (*acquired < 0)
++		return *acquired;
+@@ -54,0 +69,4 @@
++	/* Publish DIP-owned OPEN inputs before their synchronous loan. */
++	os_sync_after_write(vector, sizeof(vector));
++	os_sync_after_write(buffer, sizeof(buffer));
++
+@@ -56 +74 @@
+-	return os_ioctlv(devFd, IOCTL_WBFS_OPEN, 1, 0, vector);
++	return os_ioctlv(*acquired, IOCTL_WBFS_OPEN, 1, 0, vector);
+@@ -59 +77 @@
+-void WBFS_Close(void)
++void WBFS_Publish(s32 fd)
+@@ -61,3 +79,2 @@
+-	/* Close device */
+-	if (devFd >= 0)
+-		os_close(devFd);
++	devFd = fd;
++}
+@@ -65 +82,3 @@
+-	/* Reset descriptor */
++s32 WBFS_Close(void)
++{
++	s32 fd = devFd;
+@@ -66,0 +86 @@
++	return fd < 0 ? 0 : os_close(fd);
+--- a/source/dip-plugin/plugin.c
++++ b/source/dip-plugin/plugin.c
+@@ -20,0 +21,2 @@
++/* Wii NetDisc selector modifications, 2026-11-29. GPL-3.0-only additions. */
++
+@@ -41,0 +44,142 @@
++enum route { LOCAL, SELECTING, BOUND, REFUSED, REFUSED_LOCAL };
++static volatile enum route route;
++static u32 dispatchLock, saveLock;
++static volatile s32 continuing = -1;
++static volatile s32 closeDisposition;
++static volatile u32 driveReady;
++static const struct dipConfigState virtualIntent = { MODE_WBFS, WBFS_VIRTUAL, 0 };
++
++/* Published only inside one synchronous call. A borrowed frame is suspended
++ * for the entire nested dispatch, including every WFS loan. */
++enum purpose { FORWARDED, HASH_RAW, ENCRYPTED_RAW };
++struct continuation {
++	enum purpose purpose;
++	u32 cmd;
++	const u32 *input;
++	u32 *output;
++	u32 extent;
++	u32 *fields;
++};
++static const struct continuation *active;
++
++static void publish(const struct continuation *frame, s32 owner)
++{
++	active = frame;
++	__asm__ volatile ("" ::: "memory");
++	continuing = owner;
++}
++
++static void suspend(void)
++{
++	continuing = -1;
++	__asm__ volatile ("" ::: "memory");
++	active = NULL;
++}
++
++static int blocked(void)
++{
++	return route == SELECTING || route == REFUSED || route == REFUSED_LOCAL;
++}
++
++/* Nonblocking single-core interlock, including across IOS calls. The host
++ * fixture supplies only the processor's word exchange. */
++#ifdef __arm__
++__asm__(".pushsection .text.selector_take,\"ax\",%progbits\n"
++	".arm\n.align 2\n.type selector_take,%function\nselector_take:\n"
++	"mov r1,#1\nswp r2,r1,[r0]\nmov r0,r2\nbx lr\n"
++	".size selector_take,.-selector_take\n.popsection\n.thumb");
++#else
++#define selector_take(p) __sync_lock_test_and_set((p), 1)
++#endif
++#ifdef __arm__
++extern u32 selector_take(u32 *);
++#endif
++
++static void release(u32 *lock)
++{
++	__asm__ volatile ("" ::: "memory");
++	*(volatile u32 *)lock = 0;
++}
++
++static s32 signedStatus(s32 status)
++{
++	return status > 0 ? IPC_EINVAL : status;
++}
++
++static int setter(u32 cmd)
++{
++	return cmd == IOCTL_DI_WBFS_SET || cmd == IOCTL_DI_FRAG_SET;
++}
++
++static int wordExtent(const void *p, u32 bytes)
++{
++	u32 address = (u32)p;
++	return address && !(address & 3) && bytes && bytes - 1 <= ~address;
++}
++
++static int listExtent(u32 raw, u32 size)
++{
++	u32 address = (u32)VirtToPhys((void *)raw);
++	u32 end;
++	if (!wordExtent((void *)address, size) || size > sizeof(FragList))
++		return 0;
++	/* Same physical windows as dma.c. The caller owns the indirect loan. */
++	if (address < 0x01800000)
++		end = 0x01800000;
++	else if (address >= 0x10000000 && address < 0x13618000)
++		end = 0x13618000;
++	else
++		return 0;
++	return size <= end - address;
++}
++
++static void virtualState(enum route next)
++{
++	DI_DelMode(MODE_FRAG);
++	DI_SetMode(MODE_WBFS);
++	dipCfgState = virtualIntent;
++	__asm__ volatile ("" ::: "memory");
++	route = next;
++}
++
++static void resetGeometry(void)
++{
++	config.offset[0] = 0;
++	config.offset[1] = 0;
++	config.type = DISC_UNKNOWN;
++}
++
++static s32 bindRoot(u32 device, u8 *id)
++{
++	s32 fd;
++	s32 status = WBFS_Open(device, id, &fd);
++	if (status) {
++		if (fd >= 0)
++			closeDisposition = os_close(fd);
++		virtualState(REFUSED);
++		return device == WBFS_VIRTUAL ? signedStatus(status) : status;
++	}
++	if (device == WBFS_VIRTUAL)
++		resetGeometry();
++	WBFS_Publish(fd);
++	return 0;
++}
++
++static s32 selectVirtual(u8 *id)
++{
++	s32 status;
++	virtualState(SELECTING);
++	Frag_Close();
++	closeDisposition = WBFS_Close();
++	if (closeDisposition) {
++		virtualState(REFUSED);
++		return signedStatus(closeDisposition);
++	}
++	status = bindRoot(WBFS_VIRTUAL, id);
++	if (status)
++		return status;
++	/* This dispatch owns the interlock until after the synchronous return. */
++	route = BOUND;
++	return 1;
++}
++
+@@ -74 +218,39 @@
+-static s32 __DI_ReadUnencrypted(void *outbuf, u32 len, u32 offset)
++static int outputExtent(void *outbuf, u32 length, u32 available)
++{
++	return length <= available && (!length || (outbuf && length - 1 <= ~(u32)outbuf));
++}
++
++static int convertD0(u32 *length, u32 *offset)
++{
++	if (*length > (~0U >> 11) || *offset > (~0U >> 9))
++		return 0;
++	*length <<= 11;
++	*offset <<= 9;
++	return 1;
++}
++
++static int lengthCommand(u32 cmd)
++{
++	return cmd == IOCTL_DI_LOW_READ || cmd == IOCTL_DI_READ_A8 ||
++	       cmd == IOCTL_DI_UNENCREAD || cmd == IOCTL_DI_READ_D0;
++}
++
++static int readEnvelope(u32 cmd, const u32 *input, void *outbuf, u32 size)
++{
++	u32 len, offset;
++	if (cmd == IOCTL_DI_READID)
++		return size >= 32 && wordExtent(outbuf, size);
++	if (cmd == IOCTL_DI_READBCA)
++		return outputExtent(outbuf, size, size);
++	if (!lengthCommand(cmd))
++		return 1;
++	if (!wordExtent(input, 12))
++		return 0;
++	len = input[1];
++	offset = input[2];
++	if (cmd == IOCTL_DI_READ_D0 && !convertD0(&len, &offset))
++		return 0;
++	return outputExtent(outbuf, len, size);
++}
++
++static s32 __DI_ReadUnencrypted(void *outbuf, u32 len, u32 offset, u32 available)
+@@ -81 +263,8 @@
+-		return ret;
++		return route == BOUND ? signedStatus(ret) : ret;
++
++	if (route == BOUND) {
++		u32 base = config.offset[0], drive = config.offset[1];
++		if (!outputExtent(outbuf, len, available) || base > ~drive || offset > ~(base + drive))
++			return IPC_EINVAL;
++		return signedStatus(WBFS_Read(outbuf, len, offset + base + drive));
++	}
+@@ -107 +296 @@
+-	ret = __DI_ReadUnencrypted(outbuf, len, 0);
++	ret = __DI_ReadUnencrypted(outbuf, len, 0, len);
+@@ -119 +308,5 @@
+-		if (!dip_readctrl[1])
++		if (!dip_readctrl[1]) {
++			/* Stock hash processing may issue nested raw media commands
++			 * after the header's WFS loan has ended. */
++			const struct continuation frame = { .purpose = HASH_RAW };
++			publish(&frame, os_get_thread_id());
+@@ -120,0 +314,2 @@
++			suspend();
++		}
+@@ -141 +336 @@
+-	ret = __DI_ReadUnencrypted(buffer, SECTOR_SIZE, 0x47000000);
++	ret = __DI_ReadUnencrypted(buffer, SECTOR_SIZE, 0x47000000, SECTOR_SIZE);
+@@ -156,6 +351 @@
+-	/* Reset offsets */
+-	config.offset[0] = 0;
+-	config.offset[1] = 0;
+-
+-	/* Reset variables */
+-	config.type    = 0;
++	resetGeometry();
+@@ -173,16 +363,20 @@
+-	/* Load DIP config state */
+-	ret = DI_Config_Load(&dipCfgState);
+-
+-	DI_Printf("DIP: DI_InitEmulation: DIP config state %sfound. ret = %d\n", ret>0 ? "" : "NOT ", ret);
+-
+-	/* DIP Config state found */
+-	if (ret > 0) {
+-
+-		DI_Printf("DIP: DI_InitEmulation: Setting DIP mode to %d\n", dipCfgState.mode);
+-
+-		/* Set mode */
+-		config.mode = dipCfgState.mode;
+-
+-		if (DI_ChkMode(MODE_WBFS)) {
+-			/* Open wbfs device */
+-			WBFS_Open(dipCfgState.device-1, (u8 *)0x00000000);
++	/* Poison every byte of device: no proper prefix of a short read can
++	 * accidentally complete a virtual device word on either byte order. */
++	struct dipConfigState fresh = { 0, ~0U, 0 };
++	ret = DI_Config_Load(&fresh);
++	if (fresh.device == WBFS_VIRTUAL) {
++		virtualState(REFUSED);
++	} else if (ret > 0) {
++		if ((fresh.device == 1 || fresh.device == 2) && (fresh.mode & MODE_FRAG) &&
++		    fresh.mode != MODE_FRAG) {
++			/* The stock loader restores list bytes only for exact FRAG. */
++			dipCfgState = fresh;
++			route = REFUSED_LOCAL;
++		} else if (fresh.mode & MODE_WBFS) {
++			if ((fresh.mode & MODE_FRAG) || !WBFS_Root(fresh.device) || bindRoot(fresh.device, (u8 *)0))
++				virtualState(REFUSED);
++		} else if (fresh.mode & MODE_FRAG) {
++			if (!fresh.device || fresh.device > 2 || !fresh.frag_size ||
++			    fresh.frag_size > sizeof(FragList) ||
++			    Frag_Init(fresh.device, &fraglist_data, fresh.frag_size))
++				virtualState(REFUSED);
+@@ -190,3 +384,3 @@
+-		else if (DI_ChkMode(MODE_FRAG)) {
+-			/* Open fraglist */
+-			Frag_Init(dipCfgState.device, &fraglist_data, dipCfgState.frag_size);
++		if (route == LOCAL) {
++			config.mode = fresh.mode;
++			dipCfgState = fresh;
+@@ -221,4 +415,91 @@
+-s32 DI_EmulateCmd(u32 *inbuf, u32 *outbuf, u32 size)
+-{
+-	u32 cmd = (inbuf[0] >> 24);
+-
++static s32 saveConfig(struct dipConfigState *intent, int exact)
++{
++	s32 ret;
++	DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Getting nand emulation config from FFS...\n");
++
++	/* Get nand emulation config */
++	ret = ISFS_GetMode(&ffsCfgState.mode, ffsCfgState.path);
++	if (ret < 0)
++		return ret;
++
++	DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Nand emulation is currently %senabled.\n", ffsCfgState.mode ? "": "NOT ");
++
++	if (ffsCfgState.mode) {
++		u32 device = (ffsCfgState.mode & ISFS_MODE_SDHC) ? 0 : 1;
++
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Getting partition currently mounted on %s...\n", device ? "USB device" : "SD card");
++
++		/* Get FAT partition */
++		FAT_GetPartition(device, &ffsCfgState.partition);
++
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Current partition is %d\n", ffsCfgState.partition);
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Disabling nand emulation\n");
++
++		/* Disable nand emulation */
++		ISFS_SetMode(0, "");
++
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Saving FFS config state..\n");
++
++		/* Save FFS config */
++		ret = FFS_Config_Save(&ffsCfgState);
++		if (ret < 0)
++			return ret;
++
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: FFS config state saved\n");
++	}
++
++	/* Check DIP modes */
++	if (intent) {
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Saving DIP config state..\n");
++
++		/* Save DIP config */
++		ret = DI_Config_Save(intent);
++		if (ret < 0)
++			return ret;
++		if (exact && ret != sizeof(*intent))
++			return IPC_EINVAL;
++
++		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: DIP config state saved\n");
++	}
++
++	return 0;
++}
++
++static s32 saveOnce(struct dipConfigState *intent, int exact)
++{
++	s32 ret;
++	if (selector_take(&saveLock))
++		return IPC_EINVAL;
++	ret = saveConfig(intent, exact);
++	release(&saveLock);
++	return ret;
++}
++
++/* No original dispatch during refusal. Only these two controls may run
++ * while a virtual WFS call owns the media lock. Their data is independent. */
++static s32 blockedControl(u32 cmd, u32 *outbuf, u32 size)
++{
++	if (cmd == IOCTL_DI_MODE_GET && size >= 4 && wordExtent(outbuf, 4) &&
++	    !Stealth_CheckRunningTitle("IOCTL_DI_MODE_GET")) {
++		*outbuf = route == REFUSED_LOCAL ? dipCfgState.mode : virtualIntent.mode;
++		return 0;
++	}
++	if (cmd == IOCTL_DI_SAVE_CONFIG && Stealth_CheckEsRequest("IOCTL_DI_SAVE_CONFIG")) {
++		struct dipConfigState intent = route == REFUSED_LOCAL ? dipCfgState : virtualIntent;
++		return saveOnce(&intent, 1);
++	}
++	return IPC_EINVAL;
++}
++
++static s32 originalCmd(u32 *input, u32 *output, u32 size)
++{
++	s32 result;
++	const struct continuation frame = { .purpose = ENCRYPTED_RAW, .output = output, .extent = size };
++	publish(&frame, os_get_thread_id());
++	result = DI_HandleCmd(input, output, size);
++	suspend();
++	return result;
++}
++
++static s32 command(u32 cmd, u32 *inbuf, u32 *outbuf, u32 size, u32 *fields)
++{
+@@ -300 +581 @@
+-			ret = __DI_ReadUnencrypted(outbuf, len, offset);
++			ret = __DI_ReadUnencrypted(outbuf, len, offset, size);
+@@ -302 +583 @@
+-			ret = DI_HandleCmd(inbuf, outbuf, size);
++			ret = originalCmd(inbuf, outbuf, size);
+@@ -316,2 +597,7 @@
+-			len    <<= 11;
+-			offset <<= 9;
++			if (route == BOUND) {
++				if (!convertD0(&len, &offset))
++					return IPC_EINVAL;
++			} else {
++				len <<= 11;
++				offset <<= 9;
++			}
+@@ -321 +607 @@
+-		ret = __DI_ReadUnencrypted(outbuf, len, offset);
++		ret = __DI_ReadUnencrypted(outbuf, len, offset, size);
+@@ -329 +615 @@
+-		ret = __DI_ReadUnencrypted(outbuf, size, 0x40);
++		ret = __DI_ReadUnencrypted(outbuf, size, 0x40, size);
+@@ -483,4 +769,8 @@
+-		u32 device = inbuf[1];
+-
+-		/* Close WBFS */
+-		WBFS_Close();
++		u32 device = fields[1];
++
++		/* Detach before the single close. */
++		closeDisposition = WBFS_Close();
++		if (closeDisposition) {
++			virtualState(REFUSED);
++			return signedStatus(closeDisposition);
++		}
+@@ -493 +783 @@
+-			u8 *discid = (u8 *)&inbuf[2];
++			u8 *discid = (u8 *)&fields[2];
+@@ -496 +786 @@
+-			ret = WBFS_Open(device-1, discid);
++			ret = bindRoot(device, discid);
+@@ -530,3 +820,3 @@
+-		u32   device   = inbuf[1];
+-		void *fraglist = (void*)inbuf[2];
+-		u32   size     = inbuf[3];
++		u32   device   = fields[1];
++		void *fraglist = (void*)fields[2];
++		u32   size     = fields[3];
+@@ -582,46 +872 @@
+-		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Getting nand emulation config from FFS...\n");
+-
+-		/* Get nand emulation config */
+-		ret = ISFS_GetMode(&ffsCfgState.mode, ffsCfgState.path);
+-		if (ret < 0)
+-			break;
+-
+-		DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Nand emulation is currently %senabled.\n", ffsCfgState.mode ? "": "NOT ");
+-
+-		if (ffsCfgState.mode) {
+-			u32 device = (ffsCfgState.mode & ISFS_MODE_SDHC) ? 0 : 1;
+-
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Getting partition currently mounted on %s...\n", device ? "USB device" : "SD card");
+-
+-			/* Get FAT partition */
+-			FAT_GetPartition(device, &ffsCfgState.partition);
+-
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Current partition is %d\n", ffsCfgState.partition);
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Disabling nand emulation\n");
+-
+-			/* Disable nand emulation */
+-			ISFS_SetMode(0, "");
+-
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Saving FFS config state..\n");
+-
+-			/* Save FFS config */
+-			ret = FFS_Config_Save(&ffsCfgState);
+-			if (ret < 0)
+-				break;
+-
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: FFS config state saved\n");
+-		}
+-
+-		/* Check DIP modes */
+-		if (DI_ChkMode(MODE_EMUL)) {
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: Saving DIP config state..\n");
+-
+-			/* Save DIP config */
+-			ret = DI_Config_Save(&dipCfgState);
+-			if (ret < 0)
+-				break;
+-
+-			DI_Printf("DIP: IOCTL_DI_SAVE_CONFIG: DIP config state saved\n");
+-		}
+-
+-		ret = 0;
++		ret = saveOnce(DI_ChkMode(MODE_EMUL) ? &dipCfgState : NULL, route == BOUND);
+@@ -675 +920,101 @@
+-s32 DI_EmulateIoctl(ioctl *buffer, s32 fd)
++static int admits(const struct continuation *frame, u32 cmd, u32 *in, u32 *out, u32 size)
++{
++	switch (frame->purpose) {
++	case FORWARDED:
++		return cmd == frame->cmd && in == frame->input && out == frame->output &&
++		       size == frame->extent;
++	case HASH_RAW:
++		/* The opaque hash routine supplies its own raw output envelope. */
++		return cmd == IOCTL_DI_READ_A8;
++	case ENCRYPTED_RAW:
++		return cmd == IOCTL_DI_UNENCREAD && out == frame->output && size <= frame->extent;
++	}
++	return 0;
++}
++
++s32 DI_EmulateCmd(u32 *inbuf, u32 *outbuf, u32 size)
++{
++	const struct continuation *frame = NULL;
++	s32 tid, ret = IPC_EINVAL;
++	u32 cmd;
++	if (!driveReady || !wordExtent(inbuf, 4))
++		return IPC_EINVAL;
++	cmd = inbuf[0] >> 24;
++	if (blocked())
++		return blockedControl(cmd, outbuf, size);
++
++	tid = os_get_thread_id();
++	if (tid >= 0 && tid == continuing) {
++		frame = active;
++		if (!frame || !admits(frame, cmd, inbuf, outbuf, size))
++			return IPC_EINVAL;
++		suspend();
++	} else if (selector_take(&dispatchLock))
++		return IPC_EINVAL;
++
++	if (blocked())
++		ret = blockedControl(cmd, outbuf, size);
++	else if (route == BOUND && cmd == IOCTL_DI_CUSTOMCMD)
++		ret = IPC_EINVAL;
++	else if ((cmd == IOCTL_DI_READID || route == BOUND) && !readEnvelope(cmd, inbuf, outbuf, size))
++		ret = IPC_EINVAL;
++	else if (!setter(cmd))
++		ret = command(cmd, inbuf, outbuf, size, NULL);
++	else if (route == LOCAL && frame && frame->purpose == FORWARDED && frame->fields &&
++	         (cmd != IOCTL_DI_FRAG_SET || !frame->fields[1] || !frame->fields[2] ||
++	          !frame->fields[3] || size >= 4))
++		ret = command(cmd, inbuf, outbuf, size, frame->fields);
++
++	if (!frame)
++		release(&dispatchLock);
++	else if (frame->purpose != FORWARDED)
++		publish(frame, tid);
++	return ret;
++}
++
++static s32 forwardIoctl(const ioctl *request, ioctl *original, s32 fd, u32 *fields)
++{
++	const struct continuation frame = { FORWARDED, request->command, request->inbuf,
++	                                    request->iobuf, request->iolen, fields };
++	s32 ret;
++	publish(&frame, os_get_thread_id());
++	ret = DI_HandleIoctl(original, fd);
++	suspend();
++	return ret;
++}
++
++static s32 selectDevice(const ioctl *buffer, ioctl *original, s32 fd)
++{
++	u32 words[4] = { 0 };
++	u32 cmd = buffer->command;
++	u32 bytes = cmd == IOCTL_DI_FRAG_SET ? 16 : 8;
++	u32 device;
++
++	if (route != LOCAL || buffer->inlen < bytes || !wordExtent(buffer->inbuf, bytes))
++		return IPC_EINVAL;
++	memcpy(words, buffer->inbuf, bytes);
++	device = words[1];
++	if (cmd != words[0] >> 24)
++		return IPC_EINVAL;
++	if (cmd == IOCTL_DI_FRAG_SET) {
++		if (device > 2)
++			return IPC_EINVAL;
++		if (device && words[2] && words[3] &&
++		    (!listExtent(words[2], words[3]) ||
++		     buffer->iolen < 4 || !wordExtent(buffer->iobuf, 4)))
++			return IPC_EINVAL;
++	} else if (device) {
++		if (!WBFS_Root(device) || buffer->inlen < 14 || !wordExtent(buffer->inbuf, 14))
++			return IPC_EINVAL;
++		memcpy(words + 2, buffer->inbuf + 2, 6);
++		if (device == WBFS_VIRTUAL) {
++			if (Stealth_CheckRunningTitle("IOCTL_DI_WBFS_SET"))
++				return IPC_EINVAL;
++			return selectVirtual((u8 *)(words + 2));
++		}
++	}
++
++	return forwardIoctl(buffer, original, fd, words);
++}
++
++static s32 dispatchIoctl(const ioctl *buffer, ioctl *original, s32 fd)
+@@ -683,0 +1029,14 @@
++
++	if (route == BOUND) {
++		if (cmd == IOCTL_DI_CUSTOMCMD || (lengthCommand(cmd) && buffer->inlen < 12))
++			return IPC_EINVAL;
++		/* An opaque original handler must not interpret a different opcode. */
++		if (buffer->inlen < 4 || !wordExtent(buffer->inbuf, 4) || buffer->inbuf[0] >> 24 != cmd)
++			return IPC_EINVAL;
++	}
++	if ((cmd == IOCTL_DI_READID || route == BOUND) && !readEnvelope(cmd, buffer->inbuf, outbuf, buffer->iolen))
++		return IPC_EINVAL;
++	if (setter(cmd))
++		return selectDevice(buffer, original, fd);
++	if (buffer->inlen >= 4 && wordExtent(buffer->inbuf, 4) && setter(buffer->inbuf[0] >> 24))
++		return IPC_EINVAL;
+@@ -694 +1053 @@
+-			ret = DI_HandleIoctl(buffer, fd);
++			ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -708 +1067 @@
+-			ret = DI_HandleIoctl(buffer, fd);
++			ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -722 +1081 @@
+-			ret = DI_HandleIoctl(buffer, fd);
++			ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -736 +1095 @@
+-			ret = DI_HandleIoctl(buffer, fd);
++			ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -750 +1109 @@
+-			ret = DI_HandleIoctl(buffer, fd);
++			ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -757 +1116 @@
+-		ret = DI_HandleIoctl(buffer, fd);
++		ret = forwardIoctl(buffer, original, fd, NULL);
+@@ -761,0 +1121,25 @@
++	return ret;
++}
++
++s32 DI_EmulateIoctl(ioctl *buffer, s32 fd)
++{
++	s32 ret;
++	ioctl request;
++	if (!driveReady)
++		return IPC_EINVAL;
++	request = *buffer;
++	if (blocked()) {
++		if ((request.command != IOCTL_DI_MODE_GET && request.command != IOCTL_DI_SAVE_CONFIG) ||
++		    request.inlen < 4 || !wordExtent(request.inbuf, 4) ||
++		    request.inbuf[0] >> 24 != request.command)
++			return IPC_EINVAL;
++		ret = blockedControl(request.command, request.iobuf, request.iolen);
++		return ret == 0 ? 1 : ret;
++	}
++	if (selector_take(&dispatchLock))
++		return IPC_EINVAL;
++	if (blocked())
++		ret = IPC_EINVAL;
++	else
++		ret = dispatchIoctl(&request, buffer, fd);
++	release(&dispatchLock);
+@@ -778,0 +1163,7 @@
++	if (selector_take(&dispatchLock))
++		return;
++	if (driveReady || route != LOCAL) {
++		release(&dispatchLock);
++		return;
++	}
++
+@@ -790 +1181,3 @@
+-}
++	driveReady = 1;
++	release(&dispatchLock);
++}

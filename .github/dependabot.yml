@@ -9,3 +9,11 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /.github/ci
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      ci-tools:
+        patterns: ["*"]

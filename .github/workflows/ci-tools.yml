@@ -1,0 +1,39 @@
+name: CI tool checks
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ (inputs.target == 'lint-python' || inputs.target == 'lint-c' || inputs.target == 'test-ci') && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: ${{ github.event_name == 'push' && 'pip' || '' }}
+          cache-dependency-path: .github/ci/requirements*.txt
+      - name: Run CI target
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          case "$TARGET" in
+            test-ci) lock=.github/ci/requirements-workflows.txt ;;
+            lint-python|lint-c|lint-yaml) lock=.github/ci/requirements.txt ;;
+            *) exit 1 ;;
+          esac
+          python3 -m venv "$RUNNER_TEMP/ci-tools"
+          export PATH="$RUNNER_TEMP/ci-tools/bin:$PATH"
+          python3 -m pip install --only-binary=:all: --require-hashes -r "$lock"
+          make "$TARGET"
