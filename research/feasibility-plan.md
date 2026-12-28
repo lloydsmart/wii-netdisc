@@ -1,6 +1,9 @@
 # Feasibility plan
 
-Status: **in progress**.
+Status: **Paused under [ADR 0017](../docs/decisions/0017-strategic-pause.md)**.
+R0 remains open and the hardware recovery gate remains closed. The objectives,
+results and exit criteria below are retained for any separately approved
+resumption. RiftWii evaluation requires its own approval.
 
 See the [disc-read and IOS networking note](r0-01-r0-02-source-investigation.md)
 for the R0-01 read path. The [IOS57 v5918 wired TCP lifecycle note](r0-02-r0-03-ios57-v5918-network-lifecycle.md)
@@ -70,8 +73,9 @@ remain open. [B-004 review and measurement identities](experimental_ehci/fourth-
 **Experimentally verified on PC (6 December 2026).** [B-005](experimental_ehci/fifth-b-attempt.md)
 passed static placement, production reachability and module-owned resource review.
 External IOS capacity and lifetimes leave B inconclusive. [ADR 0016](../docs/decisions/0016-b005-target-qualification.md)
-sets a separately gated qualification sequence for one original Wii. Begin with
-recovery-readiness inventory after owner approval. R0 remains open.
+sets a separately gated qualification sequence for one original Wii. Its
+first stage, a recovery-readiness inventory, still requires owner approval.
+R0 remains open.
 
 | ID | Question | Required evidence |
 | --- | --- | --- |

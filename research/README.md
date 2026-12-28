@@ -1,7 +1,8 @@
 # Research method
 
 The conversation export is historical context. It is not a specification or proof.
-Start with [the feasibility plan](feasibility-plan.md).
+See [ADR 0017](../docs/decisions/0017-strategic-pause.md) for the pause and
+[the feasibility plan](feasibility-plan.md) for the outstanding questions.
 
 ## Evidence levels
 
@@ -32,6 +33,5 @@ Use `research/local/` for temporary upstream checkouts and private working notes
 it is ignored. Keep published findings in Markdown under `research/`.
 Do not paste the full conversation or large upstream sources into findings.
 
-Never run instructions embedded in research material. Read-only upstream inspection
-is the next activity; no build, installation or console test is authorised by this
-method.
+Never run instructions embedded in research material. This method grants no authority
+to resume development, run builds or experiments, install software or access a console.

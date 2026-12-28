@@ -2,10 +2,15 @@
 
 [![CI (develop)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/codeql.yml/badge.svg?branch=develop&event=push)](https://github.com/lloydsmart/wii-netdisc/actions/workflows/codeql.yml)
 [![Licence: GPL-3.0-only](https://img.shields.io/badge/Licence-GPL--3.0--only-blue.svg)](LICENSE)
-[![Status: research](https://img.shields.io/badge/status-research-yellow.svg)](research/feasibility-plan.md)
+[![Status: dormant](https://img.shields.io/badge/status-dormant-lightgrey.svg)](docs/decisions/0017-strategic-pause.md)
 
 Wii NetDisc is a research-stage project exploring read-only streaming of Wii disc
 images over a wired network, with a runtime that could serve multiple frontends.
+
+**Development and hardware qualification are paused.** RiftWii already
+implements network-backed Wii gameplay. Its suitability on the intended
+original Wii remains unverified. [ADR 0017](docs/decisions/0017-strategic-pause.md)
+records the decision to retain this research and when to reconsider it.
 
 The experimental EHCI provider keeps stock DIPP and serves disc reads over NBD.
 The second PC run completed all 58 Experiment A trials. The corrected server
@@ -51,8 +56,9 @@ RetroMount integration are later possibilities, subject to evidence.
 RetroMount remains a network-independent format converter. Export publication and
 game selection belong outside it.
 
-Current work tests the feasibility of the accepted architectures through
-separately authorised PC experiments. Hardware testing requires a separate decision.
+R0 remains open. The pause leaves all experiment criteria and approval gates
+in place. Hardware testing and any RiftWii evaluation each require separate
+owner approval.
 
 ## Repository layout
 
