@@ -2,6 +2,11 @@
 
 ## Current scope
 
+[ADR 0017](docs/decisions/0017-strategic-pause.md) pauses development and
+hardware qualification. Preserve all findings, open questions and gates below.
+Earlier approvals do not authorise resuming work or evaluating RiftWii.
+Either requires a separate owner decision.
+
 This is a research-first repository. Read [README.md](README.md),
 [CONTRIBUTING.md](CONTRIBUTING.md), the
 [research plan](research/feasibility-plan.md) and relevant decision records before work.

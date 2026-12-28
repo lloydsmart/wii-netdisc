@@ -30,6 +30,7 @@ IOS modules. No API names or directory stubs are reserved yet.
 
 The [initial R0-01/R0-02 source investigation](../../research/r0-01-r0-02-source-investigation.md)
 maps candidate disc-read boundaries and IOS socket clients, with lifecycle and
-privilege gaps still open. NBD has not been investigated. The
-[research plan](../../research/feasibility-plan.md) defines the remaining evidence
-needed before selecting DIP integration, a separate module or another approach.
+privilege gaps still open. The later [PC experiment](../../research/experimental_ehci/second-attempt.md)
+exercised NBD interoperability under a modelled launch. The
+[research plan](../../research/feasibility-plan.md) retains the outstanding
+questions during the [strategic pause](../decisions/0017-strategic-pause.md).

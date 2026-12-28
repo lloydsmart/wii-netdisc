@@ -1,6 +1,8 @@
 # Contributing
 
-The project currently accepts research, documentation and repository-quality work.
+Wii NetDisc is dormant under [ADR 0017](docs/decisions/0017-strategic-pause.md).
+Independent development and hardware qualification are paused. The checks
+below remain available for documentation and repository maintenance.
 Keep changes focused, explain their purpose and distinguish evidence from proposals.
 Follow the [code of conduct](CODE_OF_CONDUCT.md) when participating.
 
